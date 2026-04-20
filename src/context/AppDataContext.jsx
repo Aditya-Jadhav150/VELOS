@@ -1,0 +1,129 @@
+import React, { createContext, useState, useEffect } from 'react';
+
+export const AppDataContext = createContext();
+
+// Mock Initial Shipments relocated to East Coast / I-95 for realistic demo
+const initialShipments = [
+  {
+    id: 'SHP-1001',
+    driverName: 'Marcus T.',
+    origin: 'Miami Port',
+    destination: 'Jacksonville Hub',
+    type: 'Outgoing',
+    status: 'Moving', 
+    weather: { condition: 'Clear', comfortScore: 9 }, // Fallback
+    timeElapsed: '2h 15m',
+    etaOriginal: '5h 30m',
+    delayedPct: 0,
+    coords: { lat: 26.1224, lng: -80.1373 }, // Fort Lauderdale
+    alerts: [],
+    overrideActive: false,
+    overrideReason: null
+  },
+  {
+    id: 'SHP-1002',
+    driverName: 'Sarah Jenkins',
+    origin: 'Atlanta Central',
+    destination: 'Miami Port',
+    type: 'Incoming',
+    status: 'Moving',
+    weather: { condition: 'Fetching...', comfortScore: 5 },
+    timeElapsed: '6h 45m',
+    etaOriginal: '10h 50m',
+    delayedPct: 20, 
+    coords: { lat: 28.5383, lng: -81.3792 }, // Orlando
+    alerts: ['Traffic Delay Logging'],
+    overrideActive: false,
+    overrideReason: null
+  },
+  {
+    id: 'SHP-1003',
+    driverName: 'David Lee',
+    origin: 'Savannah Node',
+    destination: 'Tampa',
+    type: 'Outgoing',
+    status: 'Resting',
+    weather: { condition: 'Fetching...', comfortScore: 7 },
+    timeElapsed: '4h 20m',
+    etaOriginal: '5h 10m',
+    delayedPct: 0,
+    coords: { lat: 30.3322, lng: -81.6557 }, // Jacksonville
+    alerts: ['Rest Mode Activated'],
+    overrideActive: false,
+    overrideReason: null
+  }
+];
+
+export const AppDataProvider = ({ children }) => {
+  const [shipments, setShipments] = useState(initialShipments);
+
+  // Fetch real weather data on mount
+  useEffect(() => {
+    const fetchRealWeather = async () => {
+      const apiKey = import.meta.env.VITE_OPENWEATHER_API_KEY;
+      if (!apiKey || apiKey === 'YOUR_OPENWEATHER_KEY_HERE') return;
+
+      const updatedShipments = await Promise.all(initialShipments.map(async (s) => {
+        try {
+          const res = await fetch(`https://api.openweathermap.org/data/2.5/weather?lat=${s.coords.lat}&lon=${s.coords.lng}&appid=${apiKey}&units=imperial`);
+          const data = await res.json();
+          if (data && data.weather && data.weather.length > 0) {
+            const condition = data.weather[0].main;
+            let score = 10;
+            if (condition === 'Rain' || condition === 'Drizzle') score = 4;
+            if (condition === 'Thunderstorm') score = 2;
+            if (condition === 'Snow') score = 3;
+            if (condition === 'Clouds') score = 8;
+            
+            // Capitalize description
+            const desc = data.weather[0].description;
+            const capitalizedDesc = desc.charAt(0).toUpperCase() + desc.slice(1);
+
+            return {
+              ...s,
+              weather: { condition: capitalizedDesc, comfortScore: score }
+            };
+          }
+        } catch (e) {
+          console.error("OpenWeather API error:", e);
+        }
+        return s;
+      }));
+      setShipments(updatedShipments);
+    };
+
+    fetchRealWeather();
+  }, []);
+
+  // Expose a function to simulate an emergency trigger from driver
+  const triggerEmergency = (id) => {
+    setShipments(prev => prev.map(s => 
+      s.id === id ? { ...s, status: 'EMERGENCY', alerts: [...s.alerts, 'EMERGENCY SCENE REPORTED'] } : s
+    ));
+  };
+
+  // Expose a function for admin to send override
+  const sendOverride = (id, reason) => {
+    setShipments(prev => prev.map(s =>
+      s.id === id ? { ...s, overrideActive: true, overrideReason: reason, alerts: [...s.alerts, `Admin Override: ${reason}`] } : s
+    ));
+  };
+
+  // Expose function for driver to accept/ignore override
+  const resolveOverride = (id, accepted) => {
+    setShipments(prev => prev.map(s =>
+      s.id === id ? { 
+        ...s, 
+        overrideActive: false, 
+        status: accepted ? 'Rerouting' : s.status,
+        alerts: s.alerts.filter(a => !a.startsWith('Admin Override'))
+      } : s
+    ));
+  };
+
+  return (
+    <AppDataContext.Provider value={{ shipments, triggerEmergency, sendOverride, resolveOverride }}>
+      {children}
+    </AppDataContext.Provider>
+  );
+};
