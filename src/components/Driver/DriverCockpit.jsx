@@ -2,7 +2,7 @@ import React, { useContext, useEffect, useState, useRef } from 'react'
 import { useParams } from 'react-router-dom'
 import { AppDataContext } from '../../context/AppDataContext'
 import { CloudRain, Navigation2, ShieldAlert, CheckCircle, XCircle } from 'lucide-react'
-import { GoogleMap, useJsApiLoader, Marker, DirectionsRenderer, TrafficLayer } from '@react-google-maps/api'
+import { GoogleMap, useJsApiLoader, Marker, Polyline, DirectionsRenderer, TrafficLayer } from '@react-google-maps/api'
 
 // Simple elegant dark mode map style
 const darkMapStyle = [
@@ -30,6 +30,7 @@ const DriverCockpit = () => {
   const [shiftStarted, setShiftStarted] = useState(false);
   const [lastAnnouncedOverride, setLastAnnouncedOverride] = useState(null);
   const [directions, setDirections] = useState(null);
+  const [routePath, setRoutePath] = useState(null);
   
   // Local state to teleport the mock truck when route changes globally
   const [truckPos, setTruckPos] = useState(shipment.coords);
@@ -72,13 +73,21 @@ const DriverCockpit = () => {
       (result, status) => {
         if (status === window.google.maps.DirectionsStatus.OK) {
           setDirections(result);
-          // Teleport truck to start of new real-world route
-          const startLoc = result.routes[0].legs[0].start_location;
-          setTruckPos(startLoc);
+          
+          // STRICT LATLNG LITERAL PARSING
+          // Passing raw google.maps.LatLng instances into React-Google-Maps breaks internal diffing and causes silent rendering failures for child components!
+          const rawStart = result.routes[0].legs[0].start_location;
+          const literalStart = { lat: typeof rawStart.lat === 'function' ? rawStart.lat() : rawStart.lat, lng: typeof rawStart.lng === 'function' ? rawStart.lng() : rawStart.lng };
+          setTruckPos(literalStart);
+          
+          const parsedPath = result.routes[0].overview_path.map(p => ({
+             lat: typeof p.lat === 'function' ? p.lat() : p.lat,
+             lng: typeof p.lng === 'function' ? p.lng() : p.lng
+          }));
+          setRoutePath(parsedPath);
 
           if (mapRef.current) {
-            mapRef.current.panTo(startLoc);
-            // Optionally, fit the bounds so the driver sees the full new route overview!
+            mapRef.current.panTo(literalStart);
             mapRef.current.fitBounds(result.routes[0].bounds);
           }
         } else {
@@ -198,6 +207,17 @@ const DriverCockpit = () => {
   return (
     <div className="w-full h-full bg-core flex-col relative" style={{ overflow: 'hidden' }}>
       
+      {/* Moved absolute toggle OUT of Map component to fix rendering pipeline bug */}
+      <div style={{ position: 'absolute', top: '10px', left: '10px', zIndex: 10 }}>
+         <button 
+           onClick={(e) => { e.preventDefault(); setMapTheme(mapTheme === 'dark' ? 'light' : 'dark') }}
+           className="btn btn-primary"
+           style={{ backgroundColor: 'var(--bg-glass)', color: 'var(--text-main)', border: '1px solid var(--border-active)', padding: '12px', fontSize: '1rem', boxShadow: '0 4px 6px rgba(0,0,0,0.3)' }}
+         >
+           Switch to {mapTheme === 'dark' ? 'Light' : 'Dark'} Map
+         </button>
+      </div>
+
       {/* Dynamic Instruction Overlay */}
       <div style={{ position: 'absolute', top: '100px', left: '50%', transform: 'translateX(-50%)', zIndex: 10 }}>
         <div className="glass-panel" style={{ padding: '16px 32px', borderRadius: '50px', background: 'var(--bg-glass)', border: '1px solid var(--border-active)', backdropFilter: 'blur(10px)' }}>
@@ -221,28 +241,16 @@ const DriverCockpit = () => {
           >
              <TrafficLayer />
              
-             {/* Map Theme Toggle button */}
-             <div style={{ position: 'absolute', top: '10px', left: '10px', zIndex: 10 }}>
-                <button 
-                  onClick={(e) => { e.preventDefault(); setMapTheme(mapTheme === 'dark' ? 'light' : 'dark') }}
-                  className="btn btn-primary"
-                  style={{ backgroundColor: 'var(--bg-glass)', color: 'var(--text-main)', border: '1px solid var(--border-active)', padding: '12px', fontSize: '1rem' }}
-                >
-                  Switch to {mapTheme === 'dark' ? 'Light' : 'Dark'} Map
-                </button>
-             </div>
+             {/* Remove absolute div from map children to prevent render abort sequence */}
 
-             {directions && (
-               <DirectionsRenderer
-                 directions={directions}
+             {routePath && (
+               <Polyline
+                 path={routePath}
                  options={{
-                   suppressMarkers: true,
-                   polylineOptions: {
-                     strokeColor: '#3b82f6', // Google Blue
-                     strokeWeight: 8, // Driver screen thick line
-                     strokeOpacity: 0.45, // Map Traffic Layer physically shines through!
-                     zIndex: 10
-                   }
+                   strokeColor: '#3b82f6', // Bright Google Blue
+                   strokeWeight: 8, // Driver screen thick line
+                   strokeOpacity: 0.8, // Raised opacity to ensure ultra-visibility on dark mode
+                   zIndex: 10
                  }}
                />
              )}
