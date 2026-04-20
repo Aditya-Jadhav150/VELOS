@@ -121,8 +121,19 @@ export const AppDataProvider = ({ children }) => {
     ));
   };
 
+  // Expose function for admin to dynamically update the routing
+  const updateShipmentRoute = (id, newOrigin, newDestination) => {
+    setShipments(prev => prev.map(s =>
+      s.id === id ? {
+        ...s,
+        origin: newOrigin,
+        destination: newDestination
+      } : s
+    ));
+  };
+
   return (
-    <AppDataContext.Provider value={{ shipments, triggerEmergency, sendOverride, resolveOverride }}>
+    <AppDataContext.Provider value={{ shipments, triggerEmergency, sendOverride, resolveOverride, updateShipmentRoute }}>
       {children}
     </AppDataContext.Provider>
   );

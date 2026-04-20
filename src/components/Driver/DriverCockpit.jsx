@@ -2,6 +2,25 @@ import React, { useContext, useEffect, useState, useRef } from 'react'
 import { useParams } from 'react-router-dom'
 import { AppDataContext } from '../../context/AppDataContext'
 import { CloudRain, Navigation2, ShieldAlert, CheckCircle, XCircle } from 'lucide-react'
+import { GoogleMap, useJsApiLoader, Marker, DirectionsRenderer, TrafficLayer } from '@react-google-maps/api'
+
+// Simple elegant dark mode map style
+const darkMapStyle = [
+  { elementType: "geometry", stylers: [{ color: "#212124" }] },
+  { elementType: "labels.icon", stylers: [{ visibility: "off" }] },
+  { elementType: "labels.text.fill", stylers: [{ color: "#757575" }] },
+  { elementType: "labels.text.stroke", stylers: [{ color: "#212124" }] },
+  { featureType: "road", elementType: "geometry.fill", stylers: [{ color: "#2c2c2f" }] },
+  { featureType: "road.highway", elementType: "geometry", stylers: [{ color: "#3c3c41" }] },
+  { featureType: "water", elementType: "geometry", stylers: [{ color: "#000000" }] }
+]
+
+const containerStyle = {
+  width: '100%',
+  height: '100%'
+}
+
+const libraries = ['places'];
 
 const DriverCockpit = () => {
   const { id } = useParams();
@@ -10,6 +29,65 @@ const DriverCockpit = () => {
   
   const [shiftStarted, setShiftStarted] = useState(false);
   const [lastAnnouncedOverride, setLastAnnouncedOverride] = useState(null);
+  const [directions, setDirections] = useState(null);
+  
+  // Local state to teleport the mock truck when route changes globally
+  const [truckPos, setTruckPos] = useState(shipment.coords);
+  const mapRef = useRef(null);
+  
+  // Rest AI state
+  const [restReminderActive, setRestReminderActive] = useState(false);
+  const [suggestedPlaces, setSuggestedPlaces] = useState([]);
+
+  const { isLoaded } = useJsApiLoader({
+    id: 'google-map-script',
+    googleMapsApiKey: import.meta.env.VITE_GOOGLE_MAPS_API_KEY || "YOUR_GOOGLE_MAPS_KEY_HERE",
+    libraries
+  })
+
+  const [mapTheme, setMapTheme] = useState('dark')
+
+  // Google Maps canvas doesn't understand CSS variables, so we return raw hex values for the markers/polylines
+  const getStatusHex = (status, score) => {
+    if (status === 'EMERGENCY') return '#ef4444'; // red
+    if (score < 5) return '#ef4444'; // red
+    if (score < 8) return '#f59e0b'; // yellow
+    return '#10b981'; // green
+  }
+
+  // Fetch the direction layout just like the Admin Map
+  useEffect(() => {
+    if (!shipment || !window.google) return;
+    const directionsService = new window.google.maps.DirectionsService();
+    directionsService.route(
+      {
+        origin: shipment.origin,
+        destination: shipment.destination,
+        travelMode: window.google.maps.TravelMode.DRIVING,
+        drivingOptions: {
+          departureTime: new Date(),
+          trafficModel: 'bestguess'
+        }
+      },
+      (result, status) => {
+        if (status === window.google.maps.DirectionsStatus.OK) {
+          setDirections(result);
+          // Teleport truck to start of new real-world route
+          const startLoc = result.routes[0].legs[0].start_location;
+          setTruckPos(startLoc);
+
+          if (mapRef.current) {
+            mapRef.current.panTo(startLoc);
+            // Optionally, fit the bounds so the driver sees the full new route overview!
+            mapRef.current.fitBounds(result.routes[0].bounds);
+          }
+        } else {
+          setDirections(null);
+          console.error(`Cockpit Directions API failed: ${status}`);
+        }
+      }
+    );
+  }, [shipment?.origin, shipment?.destination, isLoaded]);
 
   // The actual text-to-speech logic
   useEffect(() => {
@@ -18,12 +96,84 @@ const DriverCockpit = () => {
       if ('speechSynthesis' in window) {
         const text = `Route update from admin. ${shipment.overrideReason}. Safer route available. Confirm change?`;
         const utterance = new SpeechSynthesisUtterance(text);
-        // Tweak voice for clear 'dispatcher' sound if needed
         window.speechSynthesis.speak(utterance);
         setLastAnnouncedOverride(shipment.overrideReason);
       }
     }
   }, [shipment?.overrideActive, shipment?.overrideReason, shiftStarted, lastAnnouncedOverride]);
+
+  // Voice AI Logic for Driver Rest Stops
+  const handleRestAccept = () => {
+    setRestReminderActive(false);
+    if (!mapRef.current) return;
+    
+    // Announce confirmation
+    if ('speechSynthesis' in window) {
+       window.speechSynthesis.speak(new SpeechSynthesisUtterance("Scanning for nearby rest stops and diners..."));
+    }
+
+    const service = new window.google.maps.places.PlacesService(mapRef.current);
+    service.nearbySearch({
+      location: truckPos,
+      radius: 15000, // 15 km
+      type: ['restaurant']
+    }, (results, status) => {
+      if (status === window.google.maps.places.PlacesServiceStatus.OK && results) {
+        setSuggestedPlaces(results.slice(0, 3));
+      } else {
+        if ('speechSynthesis' in window) {
+          window.speechSynthesis.speak(new SpeechSynthesisUtterance("No safe stops found in proximity. Continuing map target."));
+        }
+      }
+    });
+  };
+
+  const handleRestReject = () => {
+    setRestReminderActive(false);
+    if ('speechSynthesis' in window) {
+      window.speechSynthesis.speak(new SpeechSynthesisUtterance("Understood. I will remind you again in one hour."));
+    }
+    // Simulate checking again in 1 hour (Using 30 seconds for live demo)
+    setTimeout(() => {
+      triggerRestReminder();
+    }, 30000); 
+  };
+
+  const triggerRestReminder = () => {
+    if (!('speechSynthesis' in window)) {
+      alert("Voice API not supported here. Take a 5 hour break.");
+      return;
+    }
+    setRestReminderActive(true);
+    setSuggestedPlaces([]);
+    
+    const utterance = new SpeechSynthesisUtterance("You have been driving for 5 hours. It is strongly recommended to take a rest break. Say accept to find nearby rest stops, or ignore to continue.");
+    
+    utterance.onend = () => {
+      // Start listening for verbal command
+      const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
+      if (SpeechRecognition) {
+        const recognition = new SpeechRecognition();
+        recognition.continuous = false;
+        recognition.interimResults = false;
+        
+        recognition.onresult = (event) => {
+          const transcript = event.results[0][0].transcript.toLowerCase();
+          if (transcript.includes('accept') || transcript.includes('ok') || transcript.includes('agree') || transcript.includes('yes')) {
+            handleRestAccept();
+          } else if (transcript.includes('ignore') || transcript.includes('no') || transcript.includes('cancel') || transcript.includes('later')) {
+            handleRestReject();
+          } else {
+             // Didn't understand keyword, default to reject
+             handleRestReject();
+          }
+        };
+        recognition.onerror = () => handleRestReject();
+        recognition.start();
+      }
+    };
+    window.speechSynthesis.speak(utterance);
+  };
 
   if (!shipment) return <div className="p-4">Shipment not found.</div>;
 
@@ -41,46 +191,130 @@ const DriverCockpit = () => {
     )
   }
 
+  const currentInstructionHTML = directions?.routes?.[0]?.legs?.[0]?.steps?.[0]?.instructions || "Calculating route...";
+  const currentInstruction = currentInstructionHTML.replace(/<[^>]*>?/gm, ''); // strip HTML tags
+  const currentETA = directions?.routes?.[0]?.legs?.[0]?.duration?.text || shipment.etaOriginal;
+
   return (
-    <div className="w-full h-full flex-col bg-core" style={{ position: 'relative' }}>
+    <div className="w-full h-full bg-core flex-col relative" style={{ overflow: 'hidden' }}>
       
+      {/* Dynamic Instruction Overlay */}
+      <div style={{ position: 'absolute', top: '100px', left: '50%', transform: 'translateX(-50%)', zIndex: 10 }}>
+        <div className="glass-panel" style={{ padding: '16px 32px', borderRadius: '50px', background: 'var(--bg-glass)', border: '1px solid var(--border-active)', backdropFilter: 'blur(10px)' }}>
+          <h2 style={{ margin: 0, fontSize: '1.5rem', color: 'var(--text-main)', textAlign: 'center' }}>{currentInstruction}</h2>
+        </div>
+      </div>
+      
+      {/* Background Live Map */}
+      <div style={{ position: 'absolute', top: 0, left: 0, right: 0, bottom: 0, zIndex: 0 }}>
+        {isLoaded ? (
+          <GoogleMap
+            mapContainerStyle={containerStyle}
+            center={truckPos}
+            zoom={14}
+            onLoad={(m) => mapRef.current = m}
+            options={{ 
+              styles: mapTheme === 'dark' ? darkMapStyle : [],
+              disableDefaultUI: true, 
+              zoomControl: false
+            }}
+          >
+             <TrafficLayer />
+             
+             {/* Map Theme Toggle button */}
+             <div style={{ position: 'absolute', top: '10px', left: '10px', zIndex: 10 }}>
+                <button 
+                  onClick={(e) => { e.preventDefault(); setMapTheme(mapTheme === 'dark' ? 'light' : 'dark') }}
+                  className="btn btn-primary"
+                  style={{ backgroundColor: 'var(--bg-glass)', color: 'var(--text-main)', border: '1px solid var(--border-active)', padding: '12px', fontSize: '1rem' }}
+                >
+                  Switch to {mapTheme === 'dark' ? 'Light' : 'Dark'} Map
+                </button>
+             </div>
+
+             {directions && (
+               <DirectionsRenderer
+                 directions={directions}
+                 options={{
+                   suppressMarkers: true,
+                   polylineOptions: {
+                     strokeColor: '#3b82f6', // Google Blue
+                     strokeWeight: 8, // Driver screen thick line
+                     strokeOpacity: 0.45, // Map Traffic Layer physically shines through!
+                     zIndex: 10
+                   }
+                 }}
+               />
+             )}
+             
+             <Marker 
+                position={truckPos}
+                zIndex={100}
+                icon={{
+                  path: window.google.maps.SymbolPath.FORWARD_CLOSED_ARROW,
+                  scale: 6,
+                  fillColor: '#3b82f6', // Must be raw hex, Google maps ignores CSS variables
+                  fillOpacity: 1,
+                  strokeWeight: 2,
+                  strokeColor: '#ffffff',
+                  rotation: 45 // simulated heading
+                }}
+             />
+          </GoogleMap>
+        ) : (
+          <div className="w-full h-full flex items-center justify-center opacity-50">Mapping Offline</div>
+        )}
+      </div>
+
       {/* Header Info */}
-      <div className="p-4 glass-panel" style={{ margin: '16px', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+      <div className="p-4 glass-panel" style={{ margin: '16px', display: 'flex', justifyContent: 'space-between', alignItems: 'center', zIndex: 10 }}>
          <div className="flex-col">
            <span className="text-muted" style={{ fontSize: '0.8rem' }}>Current Target</span>
            <strong style={{ fontSize: '1.2rem' }}>{shipment.destination}</strong>
          </div>
-         <div className="flex-col" style={{ alignItems: 'flex-end' }}>
-           <span className="text-muted" style={{ fontSize: '0.8rem' }}>ETA</span>
-           <strong style={{ fontSize: '1.2rem', color: 'var(--accent-primary)' }}>{shipment.etaOriginal}</strong>
-         </div>
-      </div>
-
-      {/* Center Nav Display Mock */}
-      <div className="flex-col items-center justify-center flex-1" style={{ position: 'relative' }}>
-        <div style={{ 
-          width: '200px', height: '200px', 
-          borderRadius: '50%', 
-          border: '4px dashed var(--accent-primary)',
-          display: 'flex', alignItems: 'center', justifyContent: 'center',
-          animation: 'spin 20s linear infinite'
-        }}>
-          {/* Inner compass doesn't spin */}
-          <div style={{ position: 'absolute', animation: 'none' }}>
-             <Navigation2 size={64} color="var(--text-main)" />
+          <div className="flex-col pb-2 pr-4 text-right">
+            <span className="text-muted" style={{ fontSize: '0.85rem', display: 'block' }}>ETA</span>
+            <strong style={{ fontSize: '1.2rem', color: 'var(--accent-primary)' }}>{currentETA}</strong>
           </div>
-        </div>
-        <h2 style={{ marginTop: '24px' }}>Continue on I-95 N</h2>
       </div>
 
       {/* Weather Overlay */}
-      <div className="glass-panel" style={{ position: 'absolute', bottom: '120px', left: '16px', padding: '12px', display: 'flex', gap: '12px', alignItems: 'center' }}>
+      <div className="glass-panel" style={{ position: 'absolute', bottom: '120px', left: '16px', padding: '12px', display: 'flex', gap: '12px', alignItems: 'center', zIndex: 10 }}>
          <CloudRain size={24} color={shipment.weather.comfortScore < 5 ? "var(--status-red)" : "var(--accent-primary)"}/>
          <div className="flex-col">
            <strong>{shipment.weather.condition}</strong>
            <span style={{ fontSize: '0.8rem', color: 'var(--text-muted)' }}>Comfort: {shipment.weather.comfortScore}/10</span>
          </div>
       </div>
+      
+      {/* Rest Stop Suggestion UI */}
+      {suggestedPlaces.length > 0 && (
+         <div style={{ position: 'absolute', top: '180px', left: '50%', transform: 'translateX(-50%)', zIndex: 20, width: '90%', maxWidth: '400px' }}>
+            <div className="glass-panel p-4 flex-col gap-2" style={{ background: 'var(--bg-core)', border: '2px solid var(--accent-primary)' }}>
+               <h3 style={{ margin: 0, color: 'var(--text-main)', textAlign: 'center', marginBottom: '8px' }}>Nearest Rest Stops</h3>
+               {suggestedPlaces.map((place, i) => (
+                  <div key={i} className="flex-row justify-between items-center" style={{ padding: '12px', background: 'var(--bg-glass)', borderRadius: '8px' }}>
+                     <div className="flex-col">
+                        <strong>{place.name}</strong>
+                        <span style={{ fontSize: '0.8rem', color: 'var(--text-muted)' }}>{place.vicinity}</span>
+                     </div>
+                     <button className="btn btn-primary" style={{ padding: '8px 16px', borderRadius: '4px' }}>Route</button>
+                  </div>
+               ))}
+               <button className="btn" onClick={() => setSuggestedPlaces([])} style={{ marginTop: '8px', background: 'transparent' }}>Close</button>
+            </div>
+         </div>
+      )}
+
+      {/* Voice Rest Prompt Modal indicator (just so driver knows mic is on) */}
+      {restReminderActive && (
+         <div style={{ position: 'absolute', bottom: '120px', right: '16px', zIndex: 20 }}>
+            <div className="glass-panel p-4 flex-col items-center" style={{ background: 'var(--bg-glass)', border: '1px solid var(--status-yellow)' }}>
+               <ShieldAlert color="var(--status-yellow)" size={24} style={{ marginBottom: '8px' }} />
+               <strong style={{ color: 'var(--status-yellow)' }}>Awaiting Verbal Command...</strong>
+            </div>
+         </div>
+      )}
 
       {/* Voice Override Modal Layer */}
       {shipment.overrideActive && (
@@ -111,11 +345,19 @@ const DriverCockpit = () => {
         </div>
       )}
 
-      {/* Emergency Footer */}
-      <div style={{ position: 'absolute', bottom: 0, left: 0, right: 0, padding: '16px' }}>
+      {/* Emergency & Demo Footer */}
+      <div style={{ position: 'absolute', bottom: 0, left: 0, right: 0, padding: '16px', display: 'flex', gap: '12px', zIndex: 10 }}>
+         {/* DEV TOOL FOR SIMULATING 5 HOURS DRIVING */}
          <button 
-           className="w-full"
+           style={{ flex: 1, padding: '12px', borderRadius: '16px', background: 'var(--bg-glass)', color: 'var(--text-main)', border: '1px solid var(--border-active)' }}
+           onClick={() => triggerRestReminder()}
+         >
+           Fast Forward 5hr (Demo)
+         </button>
+         
+         <button 
            style={{ 
+             flex: 3, 
              padding: '24px', 
              backgroundColor: 'var(--status-red)', 
              color: 'white', 

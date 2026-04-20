@@ -1,7 +1,7 @@
-import React, { useContext, useState } from 'react'
+import React, { useContext, useState, useEffect } from 'react'
 import { AppDataContext } from '../../context/AppDataContext'
 import { Navigation, Info, AlertTriangle, MapPin } from 'lucide-react'
-import { GoogleMap, useJsApiLoader, Marker } from '@react-google-maps/api'
+import { GoogleMap, useJsApiLoader, Marker, Polyline, TrafficLayer, Autocomplete, InfoWindow } from '@react-google-maps/api'
 
 // Simple elegant dark mode map style
 const darkMapStyle = [
@@ -37,15 +37,89 @@ const defaultCenter = {
   lng: -81.3792
 }
 
+const libraries = ['places'];
+
 const MapView = () => {
-  const { shipments, sendOverride } = useContext(AppDataContext)
-  const [selectedShipment, setSelectedShipment] = useState(null)
+  const { shipments, sendOverride, updateShipmentRoute } = useContext(AppDataContext)
+  const [mapTheme, setMapTheme] = useState('dark')
+  const [selectedShipmentId, setSelectedShipmentId] = useState(null)
+  
+  // Derive selected shipment directly from context so it's never stale
+  const selectedShipment = shipments.find(s => s.id === selectedShipmentId)
+
+  const [directions, setDirections] = useState(null)
+  
+  // Dynamic Route Form State
+  const [isEditingRoute, setIsEditingRoute] = useState(false)
+  const [editOrigin, setEditOrigin] = useState('')
+  const [editDest, setEditDest] = useState('')
+  const [routeError, setRouteError] = useState(null)
+
+  // Hover InfoWindow state (tracks shipment and hover coordinates)
+  const [hoverInfo, setHoverInfo] = useState(null)
+
+  // Refs for Google Places Autocomplete
+  const originAutocompleteRef = React.useRef(null)
+  const destAutocompleteRef = React.useRef(null)
+  
+  // Map Reference for bounds fitting
+  const mapRef = React.useRef(null)
+
+  const handleSelectShipment = (s) => {
+    setSelectedShipmentId(s.id)
+    setIsEditingRoute(false)
+    setRouteError(null)
+  }
 
   const { isLoaded } = useJsApiLoader({
     id: 'google-map-script',
-    googleMapsApiKey: import.meta.env.VITE_GOOGLE_MAPS_API_KEY || "YOUR_GOOGLE_MAPS_KEY_HERE"
+    googleMapsApiKey: import.meta.env.VITE_GOOGLE_MAPS_API_KEY || "YOUR_GOOGLE_MAPS_KEY_HERE",
+    libraries
   })
 
+  useEffect(() => {
+    if (!selectedShipment || !window.google) {
+      setDirections(null)
+      return
+    }
+    const directionsService = new window.google.maps.DirectionsService()
+    directionsService.route(
+      {
+        origin: selectedShipment.origin,
+        destination: selectedShipment.destination,
+        travelMode: window.google.maps.TravelMode.DRIVING,
+        drivingOptions: {
+          departureTime: new Date(),
+          trafficModel: 'bestguess'
+        }
+      },
+      (result, status) => {
+        if (status === window.google.maps.DirectionsStatus.OK) {
+          setDirections(result)
+          setRouteError(null)
+
+          // Auto-adjust view to fit the route perfectly
+          if (mapRef.current && result.routes && result.routes[0].bounds) {
+             mapRef.current.fitBounds(result.routes[0].bounds)
+          }
+        } else {
+          setDirections(null)
+          setRouteError(status)
+          console.error(`Error fetching directions: ${status}`)
+        }
+      }
+    )
+  }, [selectedShipment?.origin, selectedShipment?.destination, isLoaded])
+
+  // Google Maps canvas doesn't understand CSS variables, so we return raw hex values for the markers/polylines
+  const getStatusHex = (status, score) => {
+    if (status === 'EMERGENCY') return '#ef4444'; // red
+    if (score < 5) return '#ef4444'; // red
+    if (score < 8) return '#f59e0b'; // yellow
+    return '#10b981'; // green
+  }
+
+  // standard CSS variable function for the HTML sidebar
   const getStatusColor = (status, score) => {
     if (status === 'EMERGENCY') return 'var(--status-red)'
     if (score < 5) return 'var(--status-red)'
@@ -61,28 +135,86 @@ const MapView = () => {
           <GoogleMap
             mapContainerStyle={containerStyle}
             center={selectedShipment ? selectedShipment.coords : defaultCenter}
-            zoom={selectedShipment ? 9 : 6}
+            zoom={selectedShipment ? 8 : 6}
+            onLoad={(map) => mapRef.current = map}
             options={{ 
-              styles: darkMapStyle,
+              styles: mapTheme === 'dark' ? darkMapStyle : [],
               disableDefaultUI: true, // cleaner look
               zoomControl: true
             }}
           >
+            <TrafficLayer />
+            
+            {/* Map Theme Toggle button */}
+            <div style={{ position: 'absolute', top: '10px', left: '10px', zIndex: 10 }}>
+               <button 
+                 onClick={() => setMapTheme(mapTheme === 'dark' ? 'light' : 'dark')}
+                 className="btn btn-primary"
+                 style={{ backgroundColor: 'var(--bg-glass)', color: 'var(--text-main)', border: '1px solid var(--border-active)' }}
+               >
+                 Switch to {mapTheme === 'dark' ? 'Light' : 'Dark'} Map
+               </button>
+            </div>
+
+            {directions && selectedShipment && (
+              <Polyline
+                path={directions.routes[0].overview_path}
+                onMouseOver={(e) => {
+                  if (e.latLng) {
+                    setHoverInfo({ shipment: selectedShipment, coords: e.latLng });
+                  }
+                }}
+                onMouseOut={() => setHoverInfo(null)}
+                options={{
+                  strokeColor: '#3b82f6', // Google Blue
+                  strokeWeight: 7, // slightly thicker
+                  strokeOpacity: 0.45, // Translucent to let TrafficLayer bleed through!
+                  zIndex: 10
+                }}
+              />
+            )}
+
             {shipments.map(s => (
               <Marker 
                 key={s.id} 
                 position={s.coords}
-                onClick={() => setSelectedShipment(s)}
+                zIndex={100} // Ensure it renders above the route line
+                onClick={() => handleSelectShipment(s)}
+                onMouseOver={() => setHoverInfo({ shipment: s, coords: s.coords })}
+                onMouseOut={() => setHoverInfo(null)}
                 icon={{
                   path: window.google.maps.SymbolPath.CIRCLE,
                   scale: 10,
-                  fillColor: getStatusColor(s.status, s.weather.comfortScore),
+                  fillColor: getStatusHex(s.status, s.weather.comfortScore),
                   fillOpacity: 1,
                   strokeWeight: 2,
                   strokeColor: '#ffffff'
                 }}
               />
             ))}
+
+            {hoverInfo && (
+              <InfoWindow
+                position={hoverInfo.coords}
+                options={{ pixelOffset: new window.google.maps.Size(0, -15) }}
+                onCloseClick={() => setHoverInfo(null)}
+              >
+                <div style={{ color: '#000', padding: '4px', minWidth: '150px' }}>
+                   <strong style={{ display: 'block', fontSize: '1.1rem', borderBottom: '1px solid #ddd', paddingBottom: '4px', marginBottom: '8px' }}>
+                     {hoverInfo.shipment.id}
+                   </strong>
+                   <span style={{ fontSize: '0.85rem', display: 'block', marginBottom: '2px' }}>
+                     <strong>Direction:</strong> <span style={{ color: hoverInfo.shipment.type === 'Incoming' ? '#3b82f6' : '#8b5cf6' }}>{hoverInfo.shipment.type} Transit</span>
+                   </span>
+                   <span style={{ fontSize: '0.85rem', display: 'block', marginBottom: '2px' }}>
+                     <strong>Driver:</strong> {hoverInfo.shipment.driverName}
+                   </span>
+                   <span style={{ fontSize: '0.85rem', display: 'block' }}>
+                     <strong>Travel Time:</strong> {directions && selectedShipmentId === hoverInfo.shipment.id ? directions.routes[0].legs[0].duration.text : hoverInfo.shipment.etaOriginal}
+                   </span>
+                </div>
+              </InfoWindow>
+            )}
           </GoogleMap>
         ) : (
           <div className="w-full h-full flex-col justify-center items-center bg-core text-muted">
@@ -107,7 +239,7 @@ const MapView = () => {
               backgroundColor: selectedShipment?.id === s.id ? 'var(--bg-glass)' : 'transparent',
               cursor: 'pointer'
             }}
-            onClick={() => setSelectedShipment(s)}
+            onClick={() => handleSelectShipment(s)}
           >
             <div className="flex-row justify-between items-center">
                <strong style={{ color: selectedShipment?.id === s.id ? 'var(--accent-primary)' : 'var(--text-main)' }}>{s.id}</strong>
@@ -133,9 +265,84 @@ const MapView = () => {
                   }}>
                     Suggest Route Change
                   </button>
-                  <a href={`/driver/${s.id}`} target="_blank" rel="noreferrer" className="btn w-full justify-center" style={{ marginTop: '8px', fontSize: '0.8rem' }}>
-                    Open Driver View (Demo)
-                  </a>
+                </div>
+
+                <div className="flex-col gap-2" style={{ marginTop: '8px', borderTop: '1px solid var(--border-light)', paddingTop: '12px' }}>
+                  {isEditingRoute ? (
+                    <div className="flex-col gap-2">
+                       {isLoaded && (
+                         <>
+                           <Autocomplete
+                             onLoad={(autocomplete) => originAutocompleteRef.current = autocomplete}
+                             onPlaceChanged={() => {
+                               if (originAutocompleteRef.current) {
+                                  const place = originAutocompleteRef.current.getPlace();
+                                  if(place?.formatted_address) setEditOrigin(place.formatted_address);
+                               }
+                             }}
+                           >
+                             <input 
+                               style={{ width: '100%', padding: '8px', background: 'var(--bg-core)', color: 'var(--text-main)', border: '1px solid var(--border-active)', borderRadius: '4px' }}
+                               value={editOrigin} 
+                               onChange={e => setEditOrigin(e.target.value)} 
+                               onClick={e => e.stopPropagation()}
+                               placeholder="Origin (e.g. Miami, FL)" 
+                             />
+                           </Autocomplete>
+                           <Autocomplete
+                             onLoad={(autocomplete) => destAutocompleteRef.current = autocomplete}
+                             onPlaceChanged={() => {
+                               if (destAutocompleteRef.current) {
+                                  const place = destAutocompleteRef.current.getPlace();
+                                  if(place?.formatted_address) setEditDest(place.formatted_address);
+                               }
+                             }}
+                           >
+                             <input 
+                               style={{ width: '100%', padding: '8px', background: 'var(--bg-core)', color: 'var(--text-main)', border: '1px solid var(--border-active)', borderRadius: '4px' }}
+                               value={editDest} 
+                               onChange={e => setEditDest(e.target.value)} 
+                               onClick={e => e.stopPropagation()}
+                               placeholder="Destination (e.g. Atlanta, GA)" 
+                             />
+                           </Autocomplete>
+                         </>
+                       )}
+                       <div className="flex-row gap-2" style={{marginTop: '4px'}}>
+                         <button 
+                           className="btn" 
+                           style={{ flex: 1, padding: '8px', fontSize: '0.8rem', background: 'var(--status-green)', color: 'white', border: 'none' }}
+                           onClick={(e) => {
+                             e.stopPropagation();
+                             updateShipmentRoute(s.id, editOrigin, editDest);
+                             setIsEditingRoute(false);
+                           }}
+                         >Save Route</button>
+                         <button 
+                           className="btn" 
+                           style={{ flex: 1, padding: '8px', fontSize: '0.8rem' }}
+                           onClick={(e) => { e.stopPropagation(); setIsEditingRoute(false); }}
+                         >Cancel</button>
+                       </div>
+                    </div>
+                  ) : (
+                    <div className="flex-col gap-2">
+                      <div style={{ fontSize: '0.8rem', color: 'var(--text-muted)' }}>
+                        <strong>Route:</strong> {s.origin} → {s.destination}
+                      </div>
+                      <button 
+                        className="btn" 
+                        style={{ padding: '6px', fontSize: '0.8rem', width: '100%' }}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setEditOrigin(s.origin);
+                          setEditDest(s.destination);
+                          setIsEditingRoute(true);
+                        }}
+                      >Edit Route</button>
+                      {routeError && <div style={{ fontSize: '0.8rem', color: 'var(--status-red)', marginTop: '4px' }}>Route Error: {routeError}</div>}
+                    </div>
+                  )}
                 </div>
               </div>
             )}
