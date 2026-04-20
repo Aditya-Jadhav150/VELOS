@@ -2,7 +2,7 @@ import React, { useContext, useEffect, useState, useRef } from 'react'
 import { useParams } from 'react-router-dom'
 import { AppDataContext } from '../../context/AppDataContext'
 import { CloudRain, Navigation2, ShieldAlert, CheckCircle, XCircle } from 'lucide-react'
-import { GoogleMap, useJsApiLoader, TrafficLayer, DirectionsRenderer, Marker } from '@react-google-maps/api'
+import { GoogleMap, useJsApiLoader, TrafficLayer, Polyline, Marker, Circle } from '@react-google-maps/api'
 
 // Simple elegant dark mode map style
 const darkMapStyle = [
@@ -47,6 +47,7 @@ const DriverCockpit = () => {
   })
 
   const [mapTheme, setMapTheme] = useState('dark')
+  const [isMapLoaded, setIsMapLoaded] = useState(false)
 
   // Weather Radar mappings
   const getWeatherHex = (status, severity) => {
@@ -57,9 +58,44 @@ const DriverCockpit = () => {
     return '#10b981'; // Green (Safe)
   }
 
+  // --- CRITICAL GOOGLE MAPS RENDERING FIX ---
+  // @react-google-maps/api will rapidly detach and crash Polylines/Circles if their 'options' prop constantly receives new object literals on every simple re-render.
+  // We must strictly memoize graphical options so React knows they haven't mathematically changed under the hood.
+
+  const polylineOptions = React.useMemo(() => ({
+    strokeColor: '#3b82f6', // Google Blue
+    strokeWeight: 8, // Driver screen thick line
+    strokeOpacity: 0.8,
+    zIndex: 10
+  }), []);
+
+  const circleOptions = React.useMemo(() => ({
+     fillColor: getWeatherHex(shipment?.status, shipment?.weather?.severityLevel),
+     fillOpacity: shipment?.weather?.severityLevel === 3 ? 0.35 : 0.15,
+     strokeColor: getWeatherHex(shipment?.status, shipment?.weather?.severityLevel),
+     strokeOpacity: 0.6,
+     strokeWeight: shipment?.weather?.severityLevel === 3 ? 4 : 2,
+     zIndex: 1
+  }), [shipment?.status, shipment?.weather?.severityLevel]);
+
+  const markerIcon = React.useMemo(() => {
+    if (!isLoaded || !window.google) return null;
+    return {
+      path: window.google.maps.SymbolPath.FORWARD_CLOSED_ARROW,
+      scale: 6,
+      fillColor: '#10b981', // Make the arrow Green to stand out!
+      fillOpacity: 1,
+      strokeWeight: 2,
+      strokeColor: '#ffffff',
+      rotation: 45
+    };
+  }, [isLoaded]);
+
+
   // Fetch the direction layout just like the Admin Map
   useEffect(() => {
-    if (!shipment || !window.google) return;
+    // CRITICAL: Must wait for the actual map canvas to mount (isMapLoaded), otherwise Google Map internal constructors aren't fully resolved in React 18 strict mode!
+    if (!shipment || !isMapLoaded || !window.google) return;
     const directionsService = new window.google.maps.DirectionsService();
     directionsService.route(
       {
@@ -88,7 +124,7 @@ const DriverCockpit = () => {
         }
       }
     );
-  }, [shipment?.origin, shipment?.destination, isLoaded]);
+  }, [shipment?.origin, shipment?.destination, isMapLoaded]);
 
   // The actual text-to-speech logic
   useEffect(() => {
@@ -270,7 +306,10 @@ const DriverCockpit = () => {
             mapContainerStyle={containerStyle}
             center={truckPos}
             zoom={14}
-            onLoad={(m) => mapRef.current = m}
+            onLoad={(m) => {
+               mapRef.current = m;
+               setIsMapLoaded(true);
+            }}
             options={{ 
               styles: mapTheme === 'dark' ? darkMapStyle : [],
               disableDefaultUI: true, 
@@ -279,34 +318,27 @@ const DriverCockpit = () => {
           >
              <TrafficLayer />
              
-             {directions && (
-               <DirectionsRenderer
-                 directions={directions}
-                 options={{
-                   suppressMarkers: true,
-                   polylineOptions: {
-                     strokeColor: '#3b82f6', // Google Blue
-                     strokeWeight: 8, // Driver screen thick line
-                     strokeOpacity: 0.8, // Map Traffic Layer physically shines through!
-                     zIndex: 10
-                   }
-                 }}
+             {/* Dynamic Weather Radar Zone */}
+             {isMapLoaded && truckPos && shipment && (
+               <Circle
+                  center={truckPos}
+                  radius={20000} // 20km Radar Sphere
+                  options={circleOptions}
                />
              )}
              
-             {truckPos && (
+             {isMapLoaded && directions && directions.routes && directions.routes[0] && (
+               <Polyline
+                 path={directions.routes[0].overview_path}
+                 options={polylineOptions}
+               />
+             )}
+             
+             {isMapLoaded && truckPos && markerIcon && (
                <Marker 
                   position={truckPos}
                   zIndex={100}
-                  icon={{
-                    path: window.google.maps.SymbolPath.FORWARD_CLOSED_ARROW,
-                    scale: 6,
-                    fillColor: '#3b82f6', // Must be raw hex, Google maps ignores CSS variables
-                    fillOpacity: 1,
-                    strokeWeight: 2,
-                    strokeColor: '#ffffff',
-                    rotation: 45 // simulated heading
-                  }}
+                  icon={markerIcon}
                />
              )}
           </GoogleMap>
