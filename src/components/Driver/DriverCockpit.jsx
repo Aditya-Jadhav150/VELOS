@@ -2,7 +2,7 @@ import React, { useContext, useEffect, useState, useRef } from 'react'
 import { useParams } from 'react-router-dom'
 import { AppDataContext } from '../../context/AppDataContext'
 import { CloudRain, Navigation2, ShieldAlert, CheckCircle, XCircle } from 'lucide-react'
-import { GoogleMap, useJsApiLoader, Marker, Polyline, DirectionsRenderer, TrafficLayer } from '@react-google-maps/api'
+import { GoogleMap, useJsApiLoader, TrafficLayer, DirectionsRenderer, Marker } from '@react-google-maps/api'
 
 // Simple elegant dark mode map style
 const darkMapStyle = [
@@ -48,12 +48,13 @@ const DriverCockpit = () => {
 
   const [mapTheme, setMapTheme] = useState('dark')
 
-  // Google Maps canvas doesn't understand CSS variables, so we return raw hex values for the markers/polylines
-  const getStatusHex = (status, score) => {
-    if (status === 'EMERGENCY') return '#ef4444'; // red
-    if (score < 5) return '#ef4444'; // red
-    if (score < 8) return '#f59e0b'; // yellow
-    return '#10b981'; // green
+  // Weather Radar mappings
+  const getWeatherHex = (status, severity) => {
+    if (status === 'EMERGENCY') return '#ef4444'; // Flashing Red override
+    if (severity === 3) return '#dc2626'; // Deep Red (Severe)
+    if (severity === 2) return '#f97316'; // Orange (Warning)
+    if (severity === 1) return '#eab308'; // Yellow (Caution)
+    return '#10b981'; // Green (Safe)
   }
 
   // Fetch the direction layout just like the Admin Map
@@ -74,20 +75,11 @@ const DriverCockpit = () => {
         if (status === window.google.maps.DirectionsStatus.OK) {
           setDirections(result);
           
-          // STRICT LATLNG LITERAL PARSING
-          // Passing raw google.maps.LatLng instances into React-Google-Maps breaks internal diffing and causes silent rendering failures for child components!
-          const rawStart = result.routes[0].legs[0].start_location;
-          const literalStart = { lat: typeof rawStart.lat === 'function' ? rawStart.lat() : rawStart.lat, lng: typeof rawStart.lng === 'function' ? rawStart.lng() : rawStart.lng };
-          setTruckPos(literalStart);
-          
-          const parsedPath = result.routes[0].overview_path.map(p => ({
-             lat: typeof p.lat === 'function' ? p.lat() : p.lat,
-             lng: typeof p.lng === 'function' ? p.lng() : p.lng
-          }));
-          setRoutePath(parsedPath);
+          const startLoc = result.routes[0].legs[0].start_location;
+          setTruckPos({ lat: typeof startLoc.lat === 'function' ? startLoc.lat() : startLoc.lat, lng: typeof startLoc.lng === 'function' ? startLoc.lng() : startLoc.lng });
 
           if (mapRef.current) {
-            mapRef.current.panTo(literalStart);
+            mapRef.current.panTo(startLoc);
             mapRef.current.fitBounds(result.routes[0].bounds);
           }
         } else {
@@ -184,6 +176,52 @@ const DriverCockpit = () => {
     window.speechSynthesis.speak(utterance);
   };
 
+  const triggerWeatherHalt = () => {
+    if (restReminderActive) return;
+    setRestReminderActive(true);
+    setSuggestedPlaces([]);
+    
+    // Voice API Interruption - SEVERE METEOROLOGICAL EVENT
+    if ('speechSynthesis' in window) {
+      const u = new SpeechSynthesisUtterance(`Emergency override. Tier 3 Severe weather hazard detected. ${shipment.weather.condition}. Immediate shelter protocols activated.`);
+      u.onend = () => {
+         // Auto-fire the shelter routing. Driver cannot decline a Tier 3 event.
+         handleWeatherAccept();
+      };
+      window.speechSynthesis.speak(u);
+    } else {
+      handleWeatherAccept(); 
+    }
+  };
+
+  const handleWeatherAccept = () => {
+    setRestReminderActive(false);
+    if (!mapRef.current) return;
+    
+    if ('speechSynthesis' in window) {
+       window.speechSynthesis.speak(new SpeechSynthesisUtterance("Routing to nearest safe shelter location."));
+    }
+
+    const service = new window.google.maps.places.PlacesService(mapRef.current);
+    // Find Lodging / Parking for storm shelter
+    service.nearbySearch({
+      location: truckPos,
+      radius: 20000, 
+      type: ['lodging', 'parking']  
+    }, (results, status) => {
+      if (status === window.google.maps.places.PlacesServiceStatus.OK && results) {
+        setSuggestedPlaces(results.slice(0, 3));
+      }
+    });
+  };
+
+  // Monitor for Sudden Severe Weather Encroachment
+  useEffect(() => {
+    if (shiftStarted && shipment?.weather?.severityLevel === 3) {
+       triggerWeatherHalt();
+    }
+  }, [shiftStarted, shipment?.weather?.severityLevel]);
+
   if (!shipment) return <div className="p-4">Shipment not found.</div>;
 
   if (!shiftStarted) {
@@ -241,33 +279,36 @@ const DriverCockpit = () => {
           >
              <TrafficLayer />
              
-             {/* Remove absolute div from map children to prevent render abort sequence */}
-
-             {routePath && (
-               <Polyline
-                 path={routePath}
+             {directions && (
+               <DirectionsRenderer
+                 directions={directions}
                  options={{
-                   strokeColor: '#3b82f6', // Bright Google Blue
-                   strokeWeight: 8, // Driver screen thick line
-                   strokeOpacity: 0.8, // Raised opacity to ensure ultra-visibility on dark mode
-                   zIndex: 10
+                   suppressMarkers: true,
+                   polylineOptions: {
+                     strokeColor: '#3b82f6', // Google Blue
+                     strokeWeight: 8, // Driver screen thick line
+                     strokeOpacity: 0.8, // Map Traffic Layer physically shines through!
+                     zIndex: 10
+                   }
                  }}
                />
              )}
              
-             <Marker 
-                position={truckPos}
-                zIndex={100}
-                icon={{
-                  path: window.google.maps.SymbolPath.FORWARD_CLOSED_ARROW,
-                  scale: 6,
-                  fillColor: '#3b82f6', // Must be raw hex, Google maps ignores CSS variables
-                  fillOpacity: 1,
-                  strokeWeight: 2,
-                  strokeColor: '#ffffff',
-                  rotation: 45 // simulated heading
-                }}
-             />
+             {truckPos && (
+               <Marker 
+                  position={truckPos}
+                  zIndex={100}
+                  icon={{
+                    path: window.google.maps.SymbolPath.FORWARD_CLOSED_ARROW,
+                    scale: 6,
+                    fillColor: '#3b82f6', // Must be raw hex, Google maps ignores CSS variables
+                    fillOpacity: 1,
+                    strokeWeight: 2,
+                    strokeColor: '#ffffff',
+                    rotation: 45 // simulated heading
+                  }}
+               />
+             )}
           </GoogleMap>
         ) : (
           <div className="w-full h-full flex items-center justify-center opacity-50">Mapping Offline</div>
@@ -295,11 +336,13 @@ const DriverCockpit = () => {
          </div>
       </div>
       
-      {/* Rest Stop Suggestion UI */}
+      {/* Rest Stop / Shelter Suggestion UI */}
       {suggestedPlaces.length > 0 && (
          <div style={{ position: 'absolute', top: '180px', left: '50%', transform: 'translateX(-50%)', zIndex: 20, width: '90%', maxWidth: '400px' }}>
-            <div className="glass-panel p-4 flex-col gap-2" style={{ background: 'var(--bg-core)', border: '2px solid var(--accent-primary)' }}>
-               <h3 style={{ margin: 0, color: 'var(--text-main)', textAlign: 'center', marginBottom: '8px' }}>Nearest Rest Stops</h3>
+            <div className="glass-panel p-4 flex-col gap-2" style={{ background: 'var(--bg-core)', border: shipment?.weather?.severityLevel === 3 ? '2px solid var(--status-red)' : '2px solid var(--accent-primary)' }}>
+               <h3 style={{ margin: 0, color: 'var(--text-main)', textAlign: 'center', marginBottom: '8px' }}>
+                 {shipment?.weather?.severityLevel === 3 ? 'EMERGENCY SHELTER LOCATIONS' : 'Nearest Rest Stops'}
+               </h3>
                {suggestedPlaces.map((place, i) => (
                   <div key={i} className="flex-row justify-between items-center" style={{ padding: '12px', background: 'var(--bg-glass)', borderRadius: '8px' }}>
                      <div className="flex-col">

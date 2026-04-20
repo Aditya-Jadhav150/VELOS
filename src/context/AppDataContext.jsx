@@ -11,7 +11,7 @@ const initialShipments = [
     destination: 'Jacksonville Hub',
     type: 'Outgoing',
     status: 'Moving', 
-    weather: { condition: 'Clear', comfortScore: 9 }, // Fallback
+    weather: { condition: 'Clear', comfortScore: 9, severityLevel: 0 }, // Fallback
     timeElapsed: '2h 15m',
     etaOriginal: '5h 30m',
     delayedPct: 0,
@@ -27,7 +27,7 @@ const initialShipments = [
     destination: 'Miami Port',
     type: 'Incoming',
     status: 'Moving',
-    weather: { condition: 'Fetching...', comfortScore: 5 },
+    weather: { condition: 'Extreme Hailstorm', comfortScore: 2, severityLevel: 3 }, // Hardcoded Demo of Tier-3 Weather Event
     timeElapsed: '6h 45m',
     etaOriginal: '10h 50m',
     delayedPct: 20, 
@@ -43,7 +43,7 @@ const initialShipments = [
     destination: 'Tampa',
     type: 'Outgoing',
     status: 'Resting',
-    weather: { condition: 'Fetching...', comfortScore: 7 },
+    weather: { condition: 'Fetching...', comfortScore: 7, severityLevel: 1 },
     timeElapsed: '4h 20m',
     etaOriginal: '5h 10m',
     delayedPct: 0,
@@ -68,20 +68,47 @@ export const AppDataProvider = ({ children }) => {
           const res = await fetch(`https://api.openweathermap.org/data/2.5/weather?lat=${s.coords.lat}&lon=${s.coords.lng}&appid=${apiKey}&units=imperial`);
           const data = await res.json();
           if (data && data.weather && data.weather.length > 0) {
-            const condition = data.weather[0].main;
-            let score = 10;
-            if (condition === 'Rain' || condition === 'Drizzle') score = 4;
-            if (condition === 'Thunderstorm') score = 2;
-            if (condition === 'Snow') score = 3;
-            if (condition === 'Clouds') score = 8;
-            
-            // Capitalize description
+            const conditionId = data.weather[0].id;
             const desc = data.weather[0].description;
             const capitalizedDesc = desc.charAt(0).toUpperCase() + desc.slice(1);
 
+            let severity = 0; // 0=Safe, 1=Caution, 2=Warning, 3=Severe
+            let score = 10; // Legacy mapping
+
+            // Thunderstorms, Freezing Rain, Extreme Rain, Heavy Snow, Tornado, Squall, Ash
+            if (
+                (conditionId >= 200 && conditionId <= 232) || 
+                conditionId === 504 || conditionId === 511 || 
+                (conditionId >= 601 && conditionId <= 622) || 
+                conditionId === 781 || conditionId === 771 || conditionId === 762 || conditionId === 906
+            ) {
+              severity = 3;
+              score = 2;
+            } 
+            // Heavy Rain, Fog, Haze, Dust
+            else if (
+                conditionId === 502 || conditionId === 503 ||
+                conditionId === 701 || conditionId === 741 || conditionId === 711
+            ) {
+              severity = 2;
+              score = 4;
+            }
+            // Light Rain, Drizzle, Light Snow, Heavy Overcast
+            else if (
+                (conditionId >= 300 && conditionId <= 321) ||
+                (conditionId >= 500 && conditionId <= 501) || conditionId === 520 ||
+                conditionId === 600 || conditionId === 615 || conditionId === 803 || conditionId === 804
+            ) {
+              severity = 1;
+              score = 7;
+            } else {
+              severity = 0;
+              score = 10;
+            }
+
             return {
               ...s,
-              weather: { condition: capitalizedDesc, comfortScore: score }
+              weather: { condition: capitalizedDesc, comfortScore: score, severityLevel: severity }
             };
           }
         } catch (e) {

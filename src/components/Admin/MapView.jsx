@@ -1,7 +1,7 @@
 import React, { useContext, useState, useEffect } from 'react'
 import { AppDataContext } from '../../context/AppDataContext'
 import { Navigation, Info, AlertTriangle, MapPin } from 'lucide-react'
-import { GoogleMap, useJsApiLoader, Marker, Polyline, TrafficLayer, Autocomplete, InfoWindow } from '@react-google-maps/api'
+import { GoogleMap, useJsApiLoader, Marker, Polyline, TrafficLayer, Autocomplete, InfoWindow, Circle } from '@react-google-maps/api'
 
 // Simple elegant dark mode map style
 const darkMapStyle = [
@@ -111,20 +111,21 @@ const MapView = () => {
     )
   }, [selectedShipment?.origin, selectedShipment?.destination, isLoaded])
 
-  // Google Maps canvas doesn't understand CSS variables, so we return raw hex values for the markers/polylines
-  const getStatusHex = (status, score) => {
-    if (status === 'EMERGENCY') return '#ef4444'; // red
-    if (score < 5) return '#ef4444'; // red
-    if (score < 8) return '#f59e0b'; // yellow
-    return '#10b981'; // green
+  // Weather Radar mappings
+  const getWeatherHex = (status, severity) => {
+    if (status === 'EMERGENCY') return '#ef4444'; // Flashing Red
+    if (severity === 3) return '#dc2626'; // Deep Red (Severe)
+    if (severity === 2) return '#f97316'; // Orange (Warning)
+    if (severity === 1) return '#eab308'; // Yellow (Caution)
+    return '#10b981'; // Green (Safe)
   }
 
   // standard CSS variable function for the HTML sidebar
-  const getStatusColor = (status, score) => {
+  const getWeatherColor = (status, severity) => {
     if (status === 'EMERGENCY') return 'var(--status-red)'
-    if (score < 5) return 'var(--status-red)'
-    if (score < 8) return 'var(--status-yellow)'
-    return 'var(--status-green)'
+    if (severity === 3) return 'var(--status-red)' // red
+    if (severity >= 1) return 'var(--status-yellow)' // warning/caution
+    return 'var(--status-green)' // safe
   }
 
   return (
@@ -175,22 +176,38 @@ const MapView = () => {
             )}
 
             {shipments.map(s => (
-              <Marker 
-                key={s.id} 
-                position={s.coords}
-                zIndex={100} // Ensure it renders above the route line
-                onClick={() => handleSelectShipment(s)}
-                onMouseOver={() => setHoverInfo({ shipment: s, coords: s.coords })}
-                onMouseOut={() => setHoverInfo(null)}
-                icon={{
-                  path: window.google.maps.SymbolPath.CIRCLE,
-                  scale: 10,
-                  fillColor: getStatusHex(s.status, s.weather.comfortScore),
-                  fillOpacity: 1,
-                  strokeWeight: 2,
-                  strokeColor: '#ffffff'
-                }}
-              />
+              <React.Fragment key={s.id}>
+                {/* Weather Radar Zone Overlay */}
+                <Circle 
+                  center={s.coords}
+                  radius={30000} // 30km Weather System visualization
+                  options={{
+                    fillColor: getWeatherHex(s.status, s.weather.severityLevel),
+                    fillOpacity: s.weather.severityLevel === 3 ? 0.35 : 0.15, // darker for severe storms
+                    strokeColor: getWeatherHex(s.status, s.weather.severityLevel),
+                    strokeOpacity: 0.5,
+                    strokeWeight: s.weather.severityLevel === 3 ? 4 : 2,
+                    zIndex: 1 // Underneath traffic layer and routes, but visible
+                  }}
+                />
+
+                {/* Truck Beacon */}
+                <Marker 
+                  position={s.coords}
+                  zIndex={100} // Ensure it renders above the route line
+                  onClick={() => handleSelectShipment(s)}
+                  onMouseOver={() => setHoverInfo({ shipment: s, coords: s.coords })}
+                  onMouseOut={() => setHoverInfo(null)}
+                  icon={{
+                    path: window.google.maps.SymbolPath.CIRCLE,
+                    scale: 10,
+                    fillColor: getWeatherHex(s.status, s.weather.severityLevel),
+                    fillOpacity: 1,
+                    strokeWeight: 2,
+                    strokeColor: '#ffffff'
+                  }}
+                />
+              </React.Fragment>
             ))}
 
             {hoverInfo && (
@@ -243,14 +260,14 @@ const MapView = () => {
           >
             <div className="flex-row justify-between items-center">
                <strong style={{ color: selectedShipment?.id === s.id ? 'var(--accent-primary)' : 'var(--text-main)' }}>{s.id}</strong>
-               <span style={{ fontSize: '0.8rem', color: getStatusColor(s.status, s.weather.comfortScore) }}>{s.status}</span>
+               <span style={{ fontSize: '0.8rem', color: getWeatherColor(s.status, s.weather.severityLevel) }}>{s.status}</span>
             </div>
             <div className="text-muted" style={{ fontSize: '0.85rem' }}>{s.driverName}</div>
             
             {selectedShipment?.id === s.id && (
               <div className="flex-col gap-2" style={{ marginTop: '12px' }}>
                 <div style={{ fontSize: '0.8rem', display: 'flex', gap: '8px', alignItems: 'center' }}>
-                  <Info size={14}/> Live Weather: {s.weather.condition} (Comfort: {s.weather.comfortScore})
+                  <Info size={14}/> Live Weather: {s.weather.condition} (Tier {s.weather.severityLevel})
                 </div>
                 {s.status === 'EMERGENCY' && (
                   <div style={{ fontSize: '0.8rem', display: 'flex', gap: '8px', alignItems: 'center', color: 'var(--status-red)' }}>
