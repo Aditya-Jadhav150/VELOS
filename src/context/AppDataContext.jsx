@@ -159,8 +159,27 @@ export const AppDataProvider = ({ children }) => {
     ));
   };
 
+  const updateShipmentLocation = (id, newCoords) => {
+    setShipments(prev => prev.map(s =>
+      s.id === id ? {
+        ...s,
+        coords: newCoords
+      } : s
+    ));
+  };
+
+  const updateShipmentStatus = (id, newStatus, newAlert) => {
+    setShipments(prev => prev.map(s =>
+      s.id === id ? {
+        ...s,
+        status: newStatus,
+        alerts: newAlert ? [...s.alerts, newAlert] : s.alerts
+      } : s
+    ));
+  };
+
   return (
-    <AppDataContext.Provider value={{ shipments, triggerEmergency, sendOverride, resolveOverride, updateShipmentRoute }}>
+    <AppDataContext.Provider value={{ shipments, triggerEmergency, sendOverride, resolveOverride, updateShipmentRoute, updateShipmentLocation, updateShipmentStatus }}>
       {children}
     </AppDataContext.Provider>
   );

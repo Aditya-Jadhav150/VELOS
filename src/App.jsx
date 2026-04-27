@@ -6,7 +6,7 @@ import Login from './components/Login/Login'
 
 function App() {
   return (
-    <BrowserRouter>
+    <BrowserRouter future={{ v7_startTransition: true, v7_relativeSplatPath: true }}>
       <Routes>
         {/* Gateway Screen */}
         <Route path="/" element={<Login />} />
