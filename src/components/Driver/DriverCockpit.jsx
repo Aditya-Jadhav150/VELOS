@@ -7,6 +7,7 @@ import {
   ShieldAlert,
   CheckCircle,
   XCircle,
+  Globe,
 } from "lucide-react";
 import {
   GoogleMap,
@@ -55,6 +56,41 @@ const formatDuration = (ms) => {
   return `${mins} mins`;
 };
 
+const AdvancedTruckMarker = ({ position, map }) => {
+  const markerRef = React.useRef(null);
+
+  useEffect(() => {
+    if (!window.google?.maps?.marker?.AdvancedMarkerElement || !map) return;
+
+    if (!markerRef.current) {
+      const pin = document.createElement("div");
+      pin.style.width = "20px";
+      pin.style.height = "20px";
+      pin.style.borderRadius = "50%";
+      pin.style.backgroundColor = "#3b82f6";
+      pin.style.border = "3px solid #ffffff";
+      pin.style.boxShadow = "0 2px 4px rgba(0,0,0,0.3)";
+
+      markerRef.current = new window.google.maps.marker.AdvancedMarkerElement({
+        map,
+        position,
+        content: pin,
+        title: "Truck",
+      });
+    } else {
+      markerRef.current.position = position;
+    }
+  }, [position, map]);
+
+  useEffect(() => {
+    return () => {
+      if (markerRef.current) markerRef.current.map = null;
+    };
+  }, []);
+
+  return null;
+};
+
 const DriverCockpit = () => {
   const { id } = useParams();
   const {
@@ -63,6 +99,9 @@ const DriverCockpit = () => {
     resolveOverride,
     updateShipmentLocation,
     updateShipmentStatus,
+    language,
+    setLanguage,
+    t,
   } = useContext(AppDataContext);
   const shipment = shipments.find((s) => s.id === (id || "SHP-1001"));
 
@@ -93,6 +132,8 @@ const DriverCockpit = () => {
 
   const [mapTheme, setMapTheme] = useState("dark");
   const [isMapLoaded, setIsMapLoaded] = useState(false);
+  const [showLangDropdown, setShowLangDropdown] = useState(false);
+  const languages = ['EN', 'ES', 'FR', 'DE', 'IT', 'PT', 'ZH', 'JA', 'HI', 'AR'];
 
   // Weather Radar mappings
   const getWeatherHex = (status, severity) => {
@@ -111,6 +152,7 @@ const DriverCockpit = () => {
     () => ({
       disableDefaultUI: true,
       zoomControl: false,
+      mapId: "e614178076e9d4c36895c7f1",
       styles: mapTheme === "dark" ? darkMapStyle : [],
     }),
     [mapTheme],
@@ -413,7 +455,7 @@ const DriverCockpit = () => {
   if (!shiftStarted) {
     return (
       <div className="w-full h-full flex-col items-center justify-center p-4 bg-core">
-        <h1 style={{ marginBottom: "16px" }}>V.E.L.O.S Cockpit</h1>
+        <h1 style={{ marginBottom: "16px" }}>{t('DRIVER_COCKPIT')}</h1>
         <p
           className="text-muted"
           style={{
@@ -434,7 +476,7 @@ const DriverCockpit = () => {
           }}
           onClick={() => setShiftStarted(true)}
         >
-          Start Shift
+          {t('START_SHIFT', 'Start Shift')}
         </button>
       </div>
     );
@@ -520,17 +562,9 @@ const DriverCockpit = () => {
 
             {/* Legacy Native Marker restored with explicit SVG rendering to bypass defaults */}
             {isMapLoaded && truckPos && (
-              <Marker
+              <AdvancedTruckMarker
                 position={truckPos}
-                zIndex={100}
-                icon={{
-                  path: window.google.maps.SymbolPath.CIRCLE,
-                  fillColor: "#3b82f6", // Bright cockpit blue
-                  fillOpacity: 1,
-                  strokeColor: "#ffffff",
-                  strokeWeight: 3,
-                  scale: 9,
-                }}
+                map={mapRef.current}
               />
             )}
 
@@ -563,29 +597,57 @@ const DriverCockpit = () => {
         }}
       >
         <div className="flex-col">
-          <span className="text-muted" style={{ fontSize: "0.8rem" }}>
-            Current Target
+          <span className="text-muted" style={{ fontSize: "0.8rem", textTransform: 'uppercase' }}>
+            {t('DESTINATION')}
           </span>
           <strong style={{ fontSize: "1.2rem" }}>{shipment.destination}</strong>
         </div>
 
-        <button
-          onClick={(e) => {
-            e.preventDefault();
-            setMapTheme(mapTheme === "dark" ? "light" : "dark");
-          }}
-          className="btn btn-primary"
-          style={{
-            backgroundColor: "var(--bg-glass)",
-            color: "var(--text-main)",
-            border: "1px solid var(--border-active)",
-            padding: "8px 16px",
-            borderRadius: "50px",
-            zIndex: 20,
-          }}
-        >
-          Theme: {mapTheme === "dark" ? "Dark" : "Light"}
-        </button>
+        <div className="flex-row items-center gap-4">
+          <button
+            onClick={(e) => {
+              e.preventDefault();
+              setMapTheme(mapTheme === "dark" ? "light" : "dark");
+            }}
+            className="btn btn-primary"
+            style={{
+              backgroundColor: "var(--bg-glass)",
+              color: "var(--text-main)",
+              border: "1px solid var(--border-active)",
+              padding: "8px 16px",
+              borderRadius: "50px",
+              zIndex: 20,
+            }}
+          >
+            {mapTheme === "dark" ? t('TOGGLE_LIGHT_MAP') : t('TOGGLE_DARK_MAP')}
+          </button>
+          
+          {/* Language Dropdown */}
+          <div style={{ position: 'relative', zIndex: 30 }}>
+            <div 
+               onClick={() => setShowLangDropdown(!showLangDropdown)}
+               className="glass-panel flex-row items-center gap-2" 
+               style={{ padding: '8px 16px', borderRadius: '50px', background: 'rgba(24,24,27,0.6)', border: '1px solid var(--border-active)', cursor: 'pointer', transition: 'all 0.2s', userSelect: 'none' }}
+            >
+               <Globe size={16} color="#a1a1aa" />
+               <span style={{ fontSize: '0.9rem', color: '#fff', width: '24px', textAlign: 'center' }}>{language}</span>
+            </div>
+            
+            {showLangDropdown && (
+              <div className="glass-panel" style={{ position: 'absolute', top: '100%', right: 0, marginTop: '8px', padding: '8px', borderRadius: '12px', background: 'rgba(24,24,27,0.95)', backdropFilter: 'blur(20px)', border: '1px solid rgba(255,255,255,0.1)', display: 'flex', flexDirection: 'column', gap: '4px', zIndex: 50, minWidth: '80px' }}>
+                {languages.map(lang => (
+                  <button
+                    key={lang}
+                    onClick={() => { setLanguage(lang); setShowLangDropdown(false); }}
+                    style={{ background: language === lang ? 'rgba(59,130,246,0.2)' : 'transparent', border: 'none', color: '#fff', padding: '8px 12px', borderRadius: '8px', cursor: 'pointer', textAlign: 'left', fontSize: '0.85rem' }}
+                  >
+                    {lang}
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+        </div>
 
         <div className="flex-col pb-2 pr-4 text-right">
           <span
@@ -856,7 +918,7 @@ const DriverCockpit = () => {
             setSpeed((s) => Math.min(s + 1, 5));
           }}
         >
-          Accelerate ({speed}x)
+          {t('ACCELERATE', 'Accelerate')} ({speed}x)
         </button>
         <button
           style={{
@@ -872,7 +934,7 @@ const DriverCockpit = () => {
             if (speed <= 1) setIsDriving(false);
           }}
         >
-          Brake
+          {t('BRAKE', 'Brake')}
         </button>
 
         {/* DEV TOOL FOR SIMULATING 5 HOURS DRIVING */}

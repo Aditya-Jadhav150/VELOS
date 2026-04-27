@@ -3,7 +3,7 @@ import { AppDataContext } from '../../context/AppDataContext'
 import { AlertTriangle, Clock, Navigation } from 'lucide-react'
 
 const TableView = () => {
-  const { shipments, sendOverride } = useContext(AppDataContext)
+  const { shipments, sendOverride, t } = useContext(AppDataContext)
 
   const incoming = shipments.filter(s => s.type === 'Incoming')
   const outgoing = shipments.filter(s => s.type === 'Outgoing')
@@ -52,10 +52,10 @@ const TableView = () => {
               {/* Action Buttons */}
               <div className="flex-row justify-end gap-2" style={{ marginTop: '12px' }}>
                 <button className="btn" style={{ fontSize: '0.8rem', padding: '6px 12px' }} onClick={() => {
-                  const reason = prompt("Enter override reason (e.g. 'Heavy storm ahead'):");
+                  const reason = prompt(t('OVERRIDE_PROMPT', "Enter override reason (e.g. 'Heavy storm ahead'):"));
                   if (reason) sendOverride(shipment.id, reason);
                 }}>
-                  Suggest Route Change
+                  {t('SUGGEST_OVERRIDE', 'Suggest Route Change')}
                 </button>
               </div>
             </div>
@@ -67,8 +67,8 @@ const TableView = () => {
 
   return (
     <div className="flex-row w-full h-full" style={{ overflowY: 'auto' }}>
-      {renderTable(incoming, "Incoming Shipments")}
-      {renderTable(outgoing, "Outgoing Shipments")}
+      {renderTable(incoming, t('INCOMING_SHIPMENTS', "Incoming Shipments"))}
+      {renderTable(outgoing, t('OUTGOING_SHIPMENTS', "Outgoing Shipments"))}
     </div>
   )
 }

@@ -1,4 +1,5 @@
 import React, { createContext, useState, useEffect } from 'react';
+import { translations } from '../translations';
 
 export const AppDataContext = createContext();
 
@@ -56,6 +57,15 @@ const initialShipments = [
 
 export const AppDataProvider = ({ children }) => {
   const [shipments, setShipments] = useState(initialShipments);
+  const [language, setLanguage] = useState('EN');
+
+  const t = (key, params = {}) => {
+    let str = translations[language]?.[key] || translations['EN'][key] || key;
+    Object.keys(params).forEach(k => {
+      str = str.replace(`{${k}}`, params[k]);
+    });
+    return str;
+  };
 
   // Fetch real weather data on mount
   useEffect(() => {
@@ -179,7 +189,18 @@ export const AppDataProvider = ({ children }) => {
   };
 
   return (
-    <AppDataContext.Provider value={{ shipments, triggerEmergency, sendOverride, resolveOverride, updateShipmentRoute, updateShipmentLocation, updateShipmentStatus }}>
+    <AppDataContext.Provider value={{ 
+      shipments, 
+      triggerEmergency, 
+      sendOverride, 
+      resolveOverride, 
+      updateShipmentRoute, 
+      updateShipmentLocation, 
+      updateShipmentStatus,
+      language,
+      setLanguage,
+      t
+    }}>
       {children}
     </AppDataContext.Provider>
   );

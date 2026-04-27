@@ -1,6 +1,6 @@
 import React, { useContext, useState, useEffect } from 'react'
 import { AppDataContext } from '../../context/AppDataContext'
-import { Navigation, Info, AlertTriangle, MapPin, Activity, Thermometer, Wind, ShieldAlert, CheckCircle, Clock } from 'lucide-react'
+import { Navigation, Info, AlertTriangle, MapPin, Activity, Thermometer, Wind, ShieldAlert, CheckCircle, Clock, Globe } from 'lucide-react'
 import { GoogleMap, useJsApiLoader, Polyline, TrafficLayer, Autocomplete, InfoWindow, Circle, Marker } from '@react-google-maps/api'
 
 // Simple elegant dark mode map style
@@ -70,7 +70,7 @@ const AdvancedShipmentMarker = ({ shipment, map, onClick, onMouseOver, onMouseOu
         title: shipment.id,
       });
 
-      markerRef.current.addListener("click", onClick);
+      markerRef.current.addEventListener("gmp-click", onClick);
       pin.addEventListener("mouseover", onMouseOver);
       pin.addEventListener("mouseout", onMouseOut);
     } else {
@@ -92,9 +92,11 @@ const AdvancedShipmentMarker = ({ shipment, map, onClick, onMouseOver, onMouseOu
 };
 
 const MapView = () => {
-  const { shipments, sendOverride, updateShipmentRoute } = useContext(AppDataContext)
+  const { shipments, sendOverride, updateShipmentRoute, language, setLanguage, t } = useContext(AppDataContext)
   const [mapTheme, setMapTheme] = useState('dark')
   const [selectedShipmentId, setSelectedShipmentId] = useState(null)
+  const [showLangDropdown, setShowLangDropdown] = useState(false)
+  const languages = ['EN', 'ES', 'FR', 'DE', 'IT', 'PT', 'ZH', 'JA', 'HI', 'AR']
   
   // Derive selected shipment directly from context so it's never stale
   const selectedShipment = shipments.find(s => s.id === selectedShipmentId)
@@ -109,6 +111,7 @@ const MapView = () => {
 
   // Hover InfoWindow state (tracks shipment and hover coordinates)
   const [hoverInfo, setHoverInfo] = useState(null)
+  const [isMapLoaded, setIsMapLoaded] = useState(false)
 
   // Refs for Google Places Autocomplete
   const originAutocompleteRef = React.useRef(null)
@@ -185,6 +188,7 @@ const MapView = () => {
   const mapOptions = React.useMemo(() => ({
     disableDefaultUI: true,
     zoomControl: false,
+    mapId: 'e614178076e9d4c36895c7f1',
     styles: mapTheme === 'dark' ? darkMapStyle : []
   }), [mapTheme])
 
@@ -198,7 +202,7 @@ const MapView = () => {
             mapContainerStyle={{ width: '100%', height: '100%' }}
             center={selectedShipment ? selectedShipment.coords : defaultCenter}
             zoom={selectedShipment ? 8 : 5}
-            onLoad={(map) => mapRef.current = map}
+            onLoad={(map) => { mapRef.current = map; setIsMapLoaded(true); }}
             options={mapOptions}
           >
             <TrafficLayer />
@@ -237,21 +241,16 @@ const MapView = () => {
                   }}
                 />
 
-                <Marker 
-                  position={s.coords}
-                  onClick={() => handleSelectShipment(s)}
-                  onMouseOver={() => setHoverInfo({ shipment: s, coords: s.coords })}
-                  onMouseOut={() => setHoverInfo(null)}
-                  zIndex={selectedShipment?.id === s.id ? 100 : 50}
-                  icon={{
-                     path: window.google.maps.SymbolPath.CIRCLE,
-                     fillColor: getWeatherHex(s.status, s.weather.severityLevel),
-                     fillOpacity: 1,
-                     strokeColor: '#ffffff',
-                     strokeWeight: selectedShipment?.id === s.id ? 4 : 2,
-                     scale: selectedShipment?.id === s.id ? 10 : 8
-                  }}
-                />
+                {isMapLoaded && (
+                  <AdvancedShipmentMarker 
+                    shipment={s}
+                    map={mapRef.current}
+                    onClick={() => handleSelectShipment(s)}
+                    onMouseOver={() => setHoverInfo({ shipment: s, coords: s.coords })}
+                    onMouseOut={() => setHoverInfo(null)}
+                    getWeatherHex={getWeatherHex}
+                  />
+                )}
               </React.Fragment>
             ))}
 
@@ -287,26 +286,56 @@ const MapView = () => {
          <div className="flex-row items-center gap-3">
             <Activity color="var(--accent-primary)" size={28} />
             <strong style={{ fontSize: '1.3rem', letterSpacing: '2px', fontWeight: 700, margin: 0, color: '#fff' }}>V.E.L.O.S.</strong>
-            <span style={{ color: 'var(--text-muted)', fontSize: '0.9rem', letterSpacing: '1px' }}>| COMMAND CENTER</span>
+            <span style={{ color: 'var(--text-muted)', fontSize: '0.9rem', letterSpacing: '1px', textTransform: 'uppercase' }}>| {t('COMMAND_CENTER')}</span>
          </div>
          <div className="flex-row items-center gap-4">
             <button 
                onClick={() => setMapTheme(mapTheme === 'dark' ? 'light' : 'dark')}
                style={{ background: 'rgba(255,255,255,0.05)', border: '1px solid rgba(255,255,255,0.1)', borderRadius: '20px', padding: '6px 12px', color: '#fff', fontSize: '0.8rem', cursor: 'pointer', transition: 'all 0.2s', display: 'flex', alignItems: 'center', gap: '6px' }}
             >
-               Toggle {mapTheme === 'dark' ? 'Light' : 'Dark'} Map
+               {mapTheme === 'dark' ? t('TOGGLE_LIGHT_MAP') : t('TOGGLE_DARK_MAP')}
             </button>
             <div className="flex-row items-center gap-2 px-3 py-1" style={{ background: 'rgba(16,185,129,0.1)', borderRadius: '20px', border: '1px solid rgba(16,185,129,0.3)' }}>
                <div style={{ width: '8px', height: '8px', borderRadius: '50%', backgroundColor: 'var(--status-green)', boxShadow: '0 0 10px var(--status-green)' }} className="animate-pulse-red" />
-               <span style={{ fontSize: '0.8rem', color: 'var(--status-green)', textTransform: 'uppercase', letterSpacing: '1px', fontWeight: 600 }}>System Live</span>
+               <span style={{ fontSize: '0.8rem', color: 'var(--status-green)', textTransform: 'uppercase', letterSpacing: '1px', fontWeight: 600 }}>{t('SYSTEM_LIVE')}</span>
             </div>
+            
+            {/* Language Dropdown */}
+             <div style={{ position: 'relative' }}>
+               <div 
+                  onClick={() => setShowLangDropdown(!showLangDropdown)}
+                  className="glass-panel flex-row items-center gap-2" 
+                  style={{ padding: '4px 12px', borderRadius: '50px', background: 'rgba(24,24,27,0.6)', border: '1px solid rgba(255,255,255,0.1)', cursor: 'pointer', transition: 'all 0.2s', userSelect: 'none' }}
+                  onMouseOver={(e) => e.currentTarget.style.background = 'rgba(255,255,255,0.1)'}
+                  onMouseOut={(e) => e.currentTarget.style.background = 'rgba(24,24,27,0.6)'}
+               >
+                  <Globe size={14} color="#a1a1aa" />
+                  <span style={{ fontSize: '0.8rem', color: '#fff', width: '20px', textAlign: 'center' }}>{language}</span>
+               </div>
+               
+               {showLangDropdown && (
+                 <div className="glass-panel" style={{ position: 'absolute', top: '100%', right: 0, marginTop: '8px', padding: '8px', borderRadius: '12px', background: 'rgba(24,24,27,0.9)', backdropFilter: 'blur(20px)', border: '1px solid rgba(255,255,255,0.1)', display: 'flex', flexDirection: 'column', gap: '4px', zIndex: 50, minWidth: '80px' }}>
+                   {languages.map(lang => (
+                     <button
+                       key={lang}
+                       onClick={() => { setLanguage(lang); setShowLangDropdown(false); }}
+                       style={{ background: language === lang ? 'rgba(59,130,246,0.2)' : 'transparent', border: 'none', color: '#fff', padding: '8px 12px', borderRadius: '8px', cursor: 'pointer', textAlign: 'left', fontSize: '0.85rem' }}
+                       onMouseOver={(e) => { if(language !== lang) e.currentTarget.style.background = 'rgba(255,255,255,0.1)' }}
+                       onMouseOut={(e) => { if(language !== lang) e.currentTarget.style.background = 'transparent' }}
+                     >
+                       {lang}
+                     </button>
+                   ))}
+                 </div>
+               )}
+             </div>
          </div>
       </div>
 
       {/* Left Floating Panel: Fleet Overview */}
       <div className="glass-panel flex-col" style={{ position: 'absolute', top: '100px', left: '24px', bottom: '100px', width: '380px', zIndex: 10, borderRadius: '16px', backgroundColor: 'rgba(9, 9, 11, 0.8)', border: '1px solid rgba(255,255,255,0.1)', boxShadow: '0 8px 32px rgba(0,0,0,0.5)', overflow: 'hidden' }}>
          <div className="p-4" style={{ borderBottom: '1px solid rgba(255,255,255,0.1)', background: 'rgba(255,255,255,0.02)' }}>
-            <h3 style={{ margin: 0, textTransform: 'uppercase', letterSpacing: '1px', fontSize: '0.9rem', color: 'var(--text-muted)' }}>Active Fleet Deployments</h3>
+            <h3 style={{ margin: 0, textTransform: 'uppercase', letterSpacing: '1px', fontSize: '0.9rem', color: 'var(--text-muted)' }}>{t('FLEET_OVERVIEW')}</h3>
          </div>
          <div style={{ overflowY: 'auto', flex: 1, padding: '16px', display: 'flex', flexDirection: 'column', gap: '12px' }}>
             {shipments.map(s => {
@@ -350,7 +379,7 @@ const MapView = () => {
         <div className="glass-panel flex-col" style={{ position: 'absolute', top: '100px', right: '24px', width: '400px', zIndex: 10, borderRadius: '16px', backgroundColor: 'rgba(9, 9, 11, 0.85)', border: '1px solid rgba(255,255,255,0.1)', boxShadow: '0 8px 32px rgba(0,0,0,0.5)', overflow: 'hidden' }}>
            
            <div className="p-4 flex-row justify-between items-center" style={{ borderBottom: '1px solid rgba(255,255,255,0.1)', background: 'linear-gradient(to right, rgba(59,130,246,0.1), transparent)' }}>
-              <h3 style={{ margin: 0, fontSize: '1.1rem', color: '#fff' }}>Route Intelligence</h3>
+              <h3 style={{ margin: 0, fontSize: '1.1rem', color: '#fff' }}>{t('ROUTE_INTEL')}</h3>
               <Activity size={20} color="var(--accent-primary)" />
            </div>
 
@@ -359,22 +388,22 @@ const MapView = () => {
               {/* ETA & Distance Block */}
               <div className="flex-row gap-4">
                  <div className="flex-col" style={{ flex: 1, padding: '16px', background: 'rgba(255,255,255,0.03)', borderRadius: '12px', border: '1px solid rgba(255,255,255,0.05)' }}>
-                    <span style={{ color: 'var(--text-muted)', fontSize: '0.8rem', textTransform: 'uppercase', marginBottom: '4px' }}>Est. Arrival</span>
+                    <span style={{ color: 'var(--text-muted)', fontSize: '0.8rem', textTransform: 'uppercase', marginBottom: '4px' }}>{t('ETA')}</span>
                     <strong style={{ fontSize: '1.4rem', color: '#fff' }}>
                        {directions ? directions.routes[0].legs[0].duration.text : selectedShipment.etaOriginal}
                     </strong>
                  </div>
                  <div className="flex-col" style={{ flex: 1, padding: '16px', background: 'rgba(255,255,255,0.03)', borderRadius: '12px', border: '1px solid rgba(255,255,255,0.05)' }}>
-                    <span style={{ color: 'var(--text-muted)', fontSize: '0.8rem', textTransform: 'uppercase', marginBottom: '4px' }}>Distance</span>
+                    <span style={{ color: 'var(--text-muted)', fontSize: '0.8rem', textTransform: 'uppercase', marginBottom: '4px' }}>{t('DIST')}</span>
                     <strong style={{ fontSize: '1.4rem', color: '#fff' }}>
-                       {directions ? directions.routes[0].legs[0].distance.text : 'Calculating...'}
+                       {directions ? directions.routes[0].legs[0].distance.text : t('CALCULATING')}
                     </strong>
                  </div>
               </div>
 
               {/* Environmental Stress Block */}
               <div className="flex-col gap-3">
-                 <strong style={{ fontSize: '0.9rem', color: 'var(--text-muted)', textTransform: 'uppercase' }}>Environmental Stress</strong>
+                 <strong style={{ fontSize: '0.9rem', color: 'var(--text-muted)', textTransform: 'uppercase' }}>{t('ENVIRO_STRESS')}</strong>
                  
                  <div className="flex-row items-center gap-3" style={{ padding: '16px', background: 'rgba(255,255,255,0.03)', borderRadius: '12px', border: '1px solid rgba(255,255,255,0.05)' }}>
                     <div style={{ padding: '10px', background: 'rgba(59,130,246,0.1)', borderRadius: '50%' }}>
@@ -382,27 +411,27 @@ const MapView = () => {
                     </div>
                     <div className="flex-col" style={{ flex: 1 }}>
                        <span style={{ color: '#fff', fontSize: '1rem', fontWeight: 500 }}>{selectedShipment.weather.condition}</span>
-                       <span style={{ color: 'var(--text-muted)', fontSize: '0.85rem' }}>Tier {selectedShipment.weather.severityLevel} Severity</span>
+                       <span style={{ color: 'var(--text-muted)', fontSize: '0.85rem' }}>{t('SEVERITY', { level: selectedShipment.weather.severityLevel })}</span>
                     </div>
                  </div>
 
                  {selectedShipment.weather.severityLevel >= 2 && (
                     <div className="flex-row items-center gap-3" style={{ padding: '16px', background: 'rgba(245,158,11,0.1)', borderRadius: '12px', border: '1px solid rgba(245,158,11,0.3)' }}>
                        <Wind size={20} color="var(--status-yellow)" />
-                       <span style={{ color: 'var(--status-yellow)', fontSize: '0.9rem', fontWeight: 500 }}>High winds and rain detected along corridor.</span>
+                       <span style={{ color: 'var(--status-yellow)', fontSize: '0.9rem', fontWeight: 500 }}>{t('HIGH_WINDS')}</span>
                     </div>
                  )}
                  {selectedShipment.status === 'EMERGENCY' && (
                     <div className="flex-row items-center gap-3 animate-pulse-red" style={{ padding: '16px', background: 'rgba(239,68,68,0.1)', borderRadius: '12px', border: '1px solid rgba(239,68,68,0.5)' }}>
                        <ShieldAlert size={20} color="var(--status-red)" />
-                       <strong style={{ color: 'var(--status-red)', fontSize: '0.9rem' }}>EMERGENCY PROTOCOL ACTIVE</strong>
+                       <strong style={{ color: 'var(--status-red)', fontSize: '0.9rem' }}>{t('EMERGENCY_ACTIVE')}</strong>
                     </div>
                  )}
               </div>
 
               {/* Route Editing Block */}
               <div className="flex-col gap-3" style={{ borderTop: '1px solid rgba(255,255,255,0.1)', paddingTop: '20px' }}>
-                 <strong style={{ fontSize: '0.9rem', color: 'var(--text-muted)', textTransform: 'uppercase' }}>Route Management</strong>
+                 <strong style={{ fontSize: '0.9rem', color: 'var(--text-muted)', textTransform: 'uppercase' }}>{t('ROUTE_MGMT')}</strong>
                  {isEditingRoute ? (
                     <div className="flex-col gap-3">
                        {isLoaded && (
@@ -421,7 +450,7 @@ const MapView = () => {
                                value={editOrigin} 
                                onChange={e => setEditOrigin(e.target.value)} 
                                onClick={e => e.stopPropagation()}
-                               placeholder="Origin" 
+                               placeholder={t('ORIGIN')} 
                              />
                            </Autocomplete>
                            <Autocomplete
@@ -438,7 +467,7 @@ const MapView = () => {
                                value={editDest} 
                                onChange={e => setEditDest(e.target.value)} 
                                onClick={e => e.stopPropagation()}
-                               placeholder="Destination" 
+                               placeholder={t('DESTINATION')} 
                              />
                            </Autocomplete>
                          </>
@@ -452,12 +481,12 @@ const MapView = () => {
                              updateShipmentRoute(selectedShipment.id, editOrigin, editDest);
                              setIsEditingRoute(false);
                            }}
-                         >Save Route</button>
+                         >{t('SAVE_ROUTE')}</button>
                          <button 
                            className="btn" 
                            style={{ flex: 1, padding: '10px', background: 'rgba(255,255,255,0.1)', color: '#fff', border: 'none' }}
                            onClick={(e) => { e.stopPropagation(); setIsEditingRoute(false); }}
-                         >Cancel</button>
+                         >{t('CANCEL')}</button>
                        </div>
                     </div>
                   ) : (
@@ -470,9 +499,9 @@ const MapView = () => {
                         setEditDest(selectedShipment.destination);
                         setIsEditingRoute(true);
                       }}
-                    >Edit Route Parameters</button>
+                    >{t('EDIT_ROUTE')}</button>
                   )}
-                  {routeError && <div style={{ fontSize: '0.8rem', color: 'var(--status-red)', marginTop: '4px' }}>Route Error: {routeError}</div>}
+                  {routeError && <div style={{ fontSize: '0.8rem', color: 'var(--status-red)', marginTop: '4px' }}>{t('ROUTE_ERROR')} {routeError}</div>}
               </div>
 
            </div>
@@ -482,21 +511,21 @@ const MapView = () => {
       {/* Bottom Minimal Action Bar */}
       {selectedShipment && (
          <div className="glass-panel flex-row items-center gap-4" style={{ position: 'absolute', bottom: '24px', left: '50%', transform: 'translateX(-50%)', zIndex: 10, padding: '12px 24px', borderRadius: '50px', backgroundColor: 'rgba(24, 24, 27, 0.85)', border: '1px solid rgba(255,255,255,0.1)', boxShadow: '0 8px 32px rgba(0,0,0,0.5)' }}>
-            <span style={{ color: 'var(--text-muted)', fontSize: '0.9rem', marginRight: '8px' }}>Action Dock: <strong style={{ color: '#fff' }}>{selectedShipment.id}</strong></span>
+            <span style={{ color: 'var(--text-muted)', fontSize: '0.9rem', marginRight: '8px' }}>{t('ACTION_DOCK')} <strong style={{ color: '#fff' }}>{selectedShipment.id}</strong></span>
             
             <button className="btn" style={{ borderRadius: '50px', padding: '10px 20px', background: 'rgba(59,130,246,0.1)', color: 'var(--accent-primary)', border: '1px solid rgba(59,130,246,0.3)', fontWeight: 600 }} onClick={(e) => {
                e.stopPropagation();
-               const reason = prompt("Enter override reason (e.g. 'Heavy storm ahead'):");
+               const reason = prompt(t('OVERRIDE_PROMPT'));
                if (reason) sendOverride(selectedShipment.id, reason);
             }}>
-               Suggest Override
+               {t('SUGGEST_OVERRIDE')}
             </button>
 
             <button className="btn btn-danger" style={{ borderRadius: '50px', padding: '10px 20px', fontWeight: 600 }} onClick={(e) => {
                e.stopPropagation();
                triggerEmergency(selectedShipment.id);
             }}>
-               Trigger Emergency Protocol
+               {t('TRIGGER_EMERGENCY')}
             </button>
          </div>
       )}
