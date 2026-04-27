@@ -76,11 +76,61 @@ const AdvancedTruckMarker = ({ position, map }) => {
         position,
         content: pin,
         title: "Truck",
+        zIndex: 100,
       });
     } else {
       markerRef.current.position = position;
+      markerRef.current.map = map;
     }
   }, [position, map]);
+
+  useEffect(() => {
+    return () => {
+      if (markerRef.current) markerRef.current.map = null;
+    };
+  }, []);
+
+  return null;
+};
+
+const AdvancedRestStopMarker = ({ place, map, onClick }) => {
+  const markerRef = React.useRef(null);
+
+  useEffect(() => {
+    if (!window.google?.maps?.marker?.AdvancedMarkerElement || !map) return;
+
+    if (!markerRef.current) {
+      const pin = document.createElement("div");
+      pin.style.width = "24px";
+      pin.style.height = "24px";
+      pin.style.borderRadius = "50%";
+      pin.style.backgroundColor = "#f97316";
+      pin.style.border = "3px solid #ffffff";
+      pin.style.boxShadow = "0 2px 4px rgba(0,0,0,0.3)";
+      pin.style.cursor = "pointer";
+      pin.style.display = "flex";
+      pin.style.alignItems = "center";
+      pin.style.justifyContent = "center";
+      pin.style.color = "white";
+      pin.style.fontSize = "12px";
+      pin.style.fontWeight = "bold";
+      pin.innerText = "P";
+
+      markerRef.current = new window.google.maps.marker.AdvancedMarkerElement({
+        map,
+        position: place.geometry.location,
+        content: pin,
+        title: place.name,
+        zIndex: 50,
+        gmpClickable: true,
+      });
+
+      markerRef.current.addEventListener("gmp-click", () => onClick(place));
+    } else {
+      markerRef.current.position = place.geometry.location;
+      markerRef.current.map = map;
+    }
+  }, [place, map, onClick]);
 
   useEffect(() => {
     return () => {
@@ -114,14 +164,59 @@ const DriverCockpit = () => {
   const [truckPos, setTruckPos] = useState(shipment.coords);
   const mapRef = useRef(null);
   const markerRef = useRef(null);
+  const recognitionRef = useRef(null);
+  const polylineRef = useRef(null);
 
   const [pathIndex, setPathIndex] = useState(0);
   const [isDriving, setIsDriving] = useState(false);
   const [speed, setSpeed] = useState(0);
 
+  const futurePath = React.useMemo(() => {
+    if (!routePath || routePath.length === 0) return [];
+    return routePath.slice(pathIndex);
+  }, [routePath, pathIndex]);
+
+  // Manually force Polyline path updates to bypass @react-google-maps/api caching bugs
+  useEffect(() => {
+    if (polylineRef.current && futurePath) {
+      polylineRef.current.setPath(futurePath);
+    }
+  }, [futurePath]);
+
+  const currentETA = React.useMemo(() => {
+    if (!window.google?.maps?.geometry?.spherical || !futurePath || futurePath.length === 0) {
+      return "Calc...";
+    }
+
+    try {
+      const remainingDistance = window.google.maps.geometry.spherical.computeLength(futurePath);
+      const baseSpeedKmH = 65; // Average truck speed
+      const weatherFactor = shipment?.weather?.severityLevel === 3 ? 1.5 : (shipment?.weather?.severityLevel === 2 ? 1.25 : 1.1);
+      const effectiveSpeedKmH = baseSpeedKmH / weatherFactor;
+      
+      const speedMetersPerSecond = (effectiveSpeedKmH * 1000) / 3600;
+      const etaSeconds = remainingDistance / speedMetersPerSecond;
+      const etaMinutes = Math.ceil(etaSeconds / 60);
+
+      if (etaMinutes >= 60) {
+        const hrs = Math.floor(etaMinutes / 60);
+        const mins = etaMinutes % 60;
+        return `${hrs}h ${mins}m`;
+      }
+      return `${etaMinutes} mins`;
+    } catch (err) {
+      console.error("ETA Calculation Error:", err);
+      return "Calc...";
+    }
+  }, [futurePath, shipment?.weather?.severityLevel]);
+
   // Rest AI state
   const [restReminderActive, setRestReminderActive] = useState(false);
   const [suggestedPlaces, setSuggestedPlaces] = useState([]);
+  const [isScanning, setIsScanning] = useState(false);
+  const [restingPlace, setRestingPlace] = useState(null);
+  const [selectedPreviewPlace, setSelectedPreviewPlace] = useState(null);
+  const [isEmergencyTriggering, setIsEmergencyTriggering] = useState(false);
 
   const { isLoaded } = useJsApiLoader({
     id: "google-map-script",
@@ -158,12 +253,24 @@ const DriverCockpit = () => {
     [mapTheme],
   );
 
-  const polylineOptions = React.useMemo(
+  const futurePolylineOptions = React.useMemo(
     () => ({
-      strokeColor: "#3b82f6", // Google Blue
-      strokeWeight: 8, // Driver screen thick line
-      strokeOpacity: 0.8,
+      strokeColor: "#3b82f6", // Bright neon blue
+      strokeWeight: 8, 
+      strokeOpacity: 0.9,
       zIndex: 10,
+    }),
+    [],
+  );
+
+  const scanningCircleOptions = React.useMemo(
+    () => ({
+      fillColor: "#3b82f6", // Blue for scanning
+      fillOpacity: 0.15,
+      strokeColor: "#3b82f6",
+      strokeOpacity: 0.8,
+      strokeWeight: 2,
+      zIndex: 2,
     }),
     [],
   );
@@ -186,52 +293,62 @@ const DriverCockpit = () => {
     [shipment?.status, shipment?.weather?.severityLevel],
   );
 
+  const calculateRoute = React.useCallback(
+    (origin, destination) => {
+      if (!window.google) return;
+      const directionsService = new window.google.maps.DirectionsService();
+      directionsService.route(
+        {
+          origin: origin,
+          destination: destination,
+          travelMode: window.google.maps.TravelMode.DRIVING,
+          drivingOptions: {
+            departureTime: new Date(),
+            trafficModel: "bestguess",
+          },
+        },
+        (result, status) => {
+          if (status === window.google.maps.DirectionsStatus.OK) {
+            setDirections(result);
+
+            const path = result.routes[0].overview_path;
+            setRoutePath(path);
+            setPathIndex(0);
+
+            const startLoc = result.routes[0].legs[0].start_location;
+            setTruckPos({
+              lat:
+                typeof startLoc.lat === "function"
+                  ? startLoc.lat()
+                  : startLoc.lat,
+              lng:
+                typeof startLoc.lng === "function"
+                  ? startLoc.lng()
+                  : startLoc.lng,
+            });
+
+            if (mapRef.current) {
+              mapRef.current.panTo(startLoc);
+              mapRef.current.fitBounds(result.routes[0].bounds);
+            }
+          } else {
+            setDirections(null);
+            console.error(`Cockpit Directions API failed: ${status}`);
+          }
+        },
+      );
+    },
+    []
+  );
+
   // Fetch the direction layout just like the Admin Map
   useEffect(() => {
     // CRITICAL: Must wait for the actual map canvas to mount (isMapLoaded), otherwise Google Map internal constructors aren't fully resolved in React 18 strict mode!
     if (!shipment || !isMapLoaded || !window.google) return;
-    const directionsService = new window.google.maps.DirectionsService();
-    directionsService.route(
-      {
-        origin: shipment.origin,
-        destination: shipment.destination,
-        travelMode: window.google.maps.TravelMode.DRIVING,
-        drivingOptions: {
-          departureTime: new Date(),
-          trafficModel: "bestguess",
-        },
-      },
-      (result, status) => {
-        if (status === window.google.maps.DirectionsStatus.OK) {
-          setDirections(result);
-
-          const path = result.routes[0].overview_path;
-          setRoutePath(path);
-          setPathIndex(0);
-
-          const startLoc = result.routes[0].legs[0].start_location;
-          setTruckPos({
-            lat:
-              typeof startLoc.lat === "function"
-                ? startLoc.lat()
-                : startLoc.lat,
-            lng:
-              typeof startLoc.lng === "function"
-                ? startLoc.lng()
-                : startLoc.lng,
-          });
-
-          if (mapRef.current) {
-            mapRef.current.panTo(startLoc);
-            mapRef.current.fitBounds(result.routes[0].bounds);
-          }
-        } else {
-          setDirections(null);
-          console.error(`Cockpit Directions API failed: ${status}`);
-        }
-      },
-    );
-  }, [shipment?.origin, shipment?.destination, isMapLoaded]);
+    // Only fetch the initial route from origin to destination once. Dynamic updates are handled imperatively.
+    calculateRoute(shipment.origin, shipment.destination);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [shipment?.id, isMapLoaded]); // Intentional: Do not re-run on origin/destination changes or restingPlace changes
 
   // --- Driving Simulator Logic ---
   useEffect(() => {
@@ -291,7 +408,12 @@ const DriverCockpit = () => {
   // Voice AI Logic for Driver Rest Stops
   const handleRestAccept = () => {
     setRestReminderActive(false);
+    if (recognitionRef.current) {
+      recognitionRef.current.abort();
+    }
     if (!mapRef.current) return;
+
+    setIsScanning(true);
 
     // Announce confirmation
     if ("speechSynthesis" in window) {
@@ -302,34 +424,41 @@ const DriverCockpit = () => {
       );
     }
 
-    const service = new window.google.maps.places.PlacesService(mapRef.current);
-    service.nearbySearch(
-      {
-        location: truckPos,
-        radius: 15000, // 15 km
-        type: ["restaurant"],
-      },
-      (results, status) => {
-        if (
-          status === window.google.maps.places.PlacesServiceStatus.OK &&
-          results
-        ) {
-          setSuggestedPlaces(results.slice(0, 3));
-        } else {
-          if ("speechSynthesis" in window) {
-            window.speechSynthesis.speak(
-              new SpeechSynthesisUtterance(
-                "No safe stops found in proximity. Continuing map target.",
-              ),
-            );
+    // Delay the search slightly for cinematic scanning effect
+    setTimeout(() => {
+      const service = new window.google.maps.places.PlacesService(mapRef.current);
+      service.nearbySearch(
+        {
+          location: truckPos,
+          radius: 15000, // 15 km
+          type: "restaurant",
+        },
+        (results, status) => {
+          if (
+            status === window.google.maps.places.PlacesServiceStatus.OK &&
+            results
+          ) {
+            setSuggestedPlaces(results);
+          } else {
+            setIsScanning(false);
+            if ("speechSynthesis" in window) {
+              window.speechSynthesis.speak(
+                new SpeechSynthesisUtterance(
+                  "No safe stops found in proximity. Continuing map target.",
+                ),
+              );
+            }
           }
-        }
-      },
-    );
+        },
+      );
+    }, 2000);
   };
 
   const handleRestReject = () => {
     setRestReminderActive(false);
+    if (recognitionRef.current) {
+      recognitionRef.current.abort();
+    }
     if ("speechSynthesis" in window) {
       window.speechSynthesis.speak(
         new SpeechSynthesisUtterance(
@@ -337,10 +466,6 @@ const DriverCockpit = () => {
         ),
       );
     }
-    // Simulate checking again in 1 hour (Using 30 seconds for live demo)
-    setTimeout(() => {
-      triggerRestReminder();
-    }, 30000);
   };
 
   const triggerRestReminder = () => {
@@ -361,6 +486,7 @@ const DriverCockpit = () => {
         window.SpeechRecognition || window.webkitSpeechRecognition;
       if (SpeechRecognition) {
         const recognition = new SpeechRecognition();
+        recognitionRef.current = recognition;
         recognition.continuous = false;
         recognition.interimResults = false;
 
@@ -385,7 +511,10 @@ const DriverCockpit = () => {
             handleRestReject();
           }
         };
-        recognition.onerror = () => handleRestReject();
+        recognition.onerror = (e) => {
+          console.log("Voice input aborted or error:", e);
+          setRestReminderActive(false);
+        };
         recognition.start();
       }
     };
@@ -430,7 +559,7 @@ const DriverCockpit = () => {
       {
         location: truckPos,
         radius: 20000,
-        type: ["lodging", "parking"],
+        type: "lodging",
       },
       (results, status) => {
         if (
@@ -486,8 +615,6 @@ const DriverCockpit = () => {
     directions?.routes?.[0]?.legs?.[0]?.steps?.[0]?.instructions ||
     "Calculating route...";
   const currentInstruction = currentInstructionHTML.replace(/<[^>]*>?/gm, ""); // strip HTML tags
-  const currentETA =
-    directions?.routes?.[0]?.legs?.[0]?.duration?.text || shipment.etaOriginal;
 
   return (
     <div
@@ -551,6 +678,15 @@ const DriverCockpit = () => {
           >
             <TrafficLayer />
 
+            {/* Scanning Radar Zone */}
+            {isMapLoaded && truckPos && (
+              <Circle
+                center={truckPos}
+                radius={isScanning ? 15000 : 0} // Fix ghost circle bug
+                options={scanningCircleOptions}
+              />
+            )}
+
             {/* Dynamic Weather Radar Zone */}
             {isMapLoaded && truckPos && shipment && (
               <Circle
@@ -560,6 +696,18 @@ const DriverCockpit = () => {
               />
             )}
 
+            {/* Interactive Rest Stop Markers */}
+            {isMapLoaded && suggestedPlaces.map((place, i) => (
+              <AdvancedRestStopMarker
+                key={i}
+                place={place}
+                map={mapRef.current}
+                onClick={(selectedPlace) => {
+                  setSelectedPreviewPlace(selectedPlace);
+                }}
+              />
+            ))}
+
             {/* Legacy Native Marker restored with explicit SVG rendering to bypass defaults */}
             {isMapLoaded && truckPos && (
               <AdvancedTruckMarker
@@ -568,15 +716,13 @@ const DriverCockpit = () => {
               />
             )}
 
-            {isMapLoaded &&
-              directions &&
-              directions.routes &&
-              directions.routes[0] && (
-                <Polyline
-                  path={directions.routes[0].overview_path}
-                  options={polylineOptions}
-                />
-              )}
+            {/* Forward-Focused Progressive Route Rendering */}
+            {isMapLoaded && routePath && (
+              <Polyline 
+                onLoad={(p) => (polylineRef.current = p)}
+                options={futurePolylineOptions} 
+              />
+            )}
           </GoogleMap>
         ) : (
           <div className="w-full h-full flex items-center justify-center opacity-50">
@@ -694,12 +840,52 @@ const DriverCockpit = () => {
         </div>
       </div>
 
-      {/* Rest Stop / Shelter Suggestion UI */}
-      {suggestedPlaces.length > 0 && (
+      {/* Rest Stop Suggestions Toast */}
+      {suggestedPlaces.length > 0 && !selectedPreviewPlace && (
         <div
           style={{
             position: "absolute",
-            top: "180px",
+            bottom: "120px",
+            left: "50%",
+            transform: "translateX(-50%)",
+            zIndex: 20,
+          }}
+        >
+          <div
+            className="glass-panel p-4 flex-row items-center gap-4"
+            style={{
+              background: "var(--bg-glass)",
+              border: "1px solid var(--accent-primary)",
+              borderRadius: "50px",
+              display: "flex",
+              justifyContent: "space-between",
+              width: "100%",
+              minWidth: "300px"
+            }}
+          >
+            <span style={{ color: "var(--text-main)", fontWeight: "bold" }}>
+              {suggestedPlaces.length} places found. Click a map pin to route.
+            </span>
+            <button
+              className="btn"
+              onClick={() => {
+                setSuggestedPlaces([]);
+                setIsScanning(false);
+              }}
+              style={{ padding: "8px 16px", background: "transparent", border: "1px solid var(--text-muted)", color: "var(--text-main)", borderRadius: "20px" }}
+            >
+              Cancel
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Place Preview Popup */}
+      {selectedPreviewPlace && (
+        <div
+          style={{
+            position: "absolute",
+            bottom: "120px",
             left: "50%",
             transform: "translateX(-50%)",
             zIndex: 20,
@@ -711,73 +897,51 @@ const DriverCockpit = () => {
             className="glass-panel p-4 flex-col gap-2"
             style={{
               background: "var(--bg-core)",
-              border:
-                shipment?.weather?.severityLevel === 3
-                  ? "2px solid var(--status-red)"
-                  : "2px solid var(--accent-primary)",
+              border: "2px solid var(--accent-primary)",
+              borderRadius: "16px",
             }}
           >
-            <h3
-              style={{
-                margin: 0,
-                color: "var(--text-main)",
-                textAlign: "center",
-                marginBottom: "8px",
-              }}
-            >
-              {shipment?.weather?.severityLevel === 3
-                ? "EMERGENCY SHELTER LOCATIONS"
-                : "Nearest Rest Stops"}
+            <h3 style={{ margin: 0, color: "var(--text-main)" }}>
+              {selectedPreviewPlace.name}
             </h3>
-            {suggestedPlaces.map((place, i) => (
-              <div
-                key={i}
-                className="flex-row justify-between items-center"
-                style={{
-                  padding: "12px",
-                  background: "var(--bg-glass)",
-                  borderRadius: "8px",
+            <p style={{ margin: 0, color: "var(--text-muted)", fontSize: "0.9rem" }}>
+              {selectedPreviewPlace.vicinity}
+            </p>
+            <div style={{ display: "flex", gap: "12px", marginTop: "12px" }}>
+              <button
+                className="btn btn-primary"
+                style={{ flex: 1, padding: "12px", borderRadius: "8px" }}
+                onClick={() => {
+                  updateShipmentStatus(
+                    shipment.id,
+                    "Routing to Rest Stop",
+                    `Routing to ${selectedPreviewPlace.name}`
+                  );
+                  setRestingPlace(selectedPreviewPlace);
+                  setIsDriving(false);
+                  setSpeed(0);
+                  setSuggestedPlaces([]);
+                  setIsScanning(false);
+                  setSelectedPreviewPlace(null);
+                  calculateRoute(truckPos, selectedPreviewPlace.geometry.location);
                 }}
               >
-                <div className="flex-col">
-                  <strong>{place.name}</strong>
-                  <span
-                    style={{ fontSize: "0.8rem", color: "var(--text-muted)" }}
-                  >
-                    {place.vicinity}
-                  </span>
-                </div>
-                <button
-                  className="btn btn-primary"
-                  style={{ padding: "8px 16px", borderRadius: "4px" }}
-                  onClick={() => {
-                    updateShipmentStatus(
-                      shipment.id,
-                      "Resting",
-                      `Resting at ${place.name}`,
-                    );
-                    setIsDriving(false);
-                    setSpeed(0);
-                    setSuggestedPlaces([]);
-                  }}
-                >
-                  Route
-                </button>
-              </div>
-            ))}
-            <button
-              className="btn"
-              onClick={() => setSuggestedPlaces([])}
-              style={{ marginTop: "8px", background: "transparent" }}
-            >
-              Close
-            </button>
+                Route Here
+              </button>
+              <button
+                className="btn"
+                style={{ flex: 1, padding: "12px", borderRadius: "8px", background: "transparent", border: "1px solid var(--border-active)" }}
+                onClick={() => setSelectedPreviewPlace(null)}
+              >
+                Cancel
+              </button>
+            </div>
           </div>
         </div>
       )}
 
       {/* Voice Rest Prompt Modal indicator (just so driver knows mic is on) */}
-      {restReminderActive && (
+      {restReminderActive && suggestedPlaces.length === 0 && (
         <div
           style={{
             position: "absolute",
@@ -798,9 +962,37 @@ const DriverCockpit = () => {
               size={24}
               style={{ marginBottom: "8px" }}
             />
-            <strong style={{ color: "var(--status-yellow)" }}>
+            <strong style={{ color: "var(--status-yellow)", marginBottom: "12px" }}>
               Awaiting Verbal Command...
             </strong>
+            <div style={{ display: "flex", gap: "8px" }}>
+              <button
+                style={{
+                  padding: "8px 16px",
+                  borderRadius: "8px",
+                  background: "var(--accent-primary)",
+                  color: "#fff",
+                  border: "none",
+                  cursor: "pointer"
+                }}
+                onClick={handleRestAccept}
+              >
+                Accept
+              </button>
+              <button
+                style={{
+                  padding: "8px 16px",
+                  borderRadius: "8px",
+                  background: "transparent",
+                  color: "var(--text-main)",
+                  border: "1px solid var(--border-active)",
+                  cursor: "pointer"
+                }}
+                onClick={handleRestReject}
+              >
+                Ignore
+              </button>
+            </div>
           </div>
         </div>
       )}
@@ -937,27 +1129,52 @@ const DriverCockpit = () => {
           {t('BRAKE', 'Brake')}
         </button>
 
-        {/* DEV TOOL FOR SIMULATING 5 HOURS DRIVING */}
-        <button
-          style={{
-            flex: 1,
-            padding: "12px",
-            borderRadius: "16px",
-            background: "var(--bg-glass)",
-            color: "var(--text-main)",
-            border: "1px solid var(--border-active)",
-          }}
-          onClick={() => triggerRestReminder()}
-        >
-          Fast Forward 5hr (Demo)
-        </button>
+        {/* DEV TOOL FOR SIMULATING 5 HOURS DRIVING OR RESUMING */}
+        {restingPlace ? (
+          <button
+            style={{
+              flex: 1,
+              padding: "12px",
+              borderRadius: "16px",
+              background: "var(--accent-primary)",
+              color: "white",
+              border: "none",
+              fontWeight: "bold",
+              cursor: "pointer"
+            }}
+            onClick={() => {
+              setRestingPlace(null);
+              setIsDriving(false);
+              setSpeed(0);
+              updateShipmentStatus(shipment.id, "In Transit");
+              calculateRoute(truckPos, shipment.destination);
+            }}
+          >
+            Rest Over (Resume Route)
+          </button>
+        ) : (
+          <button
+            style={{
+              flex: 1,
+              padding: "12px",
+              borderRadius: "16px",
+              background: "var(--bg-glass)",
+              color: "var(--text-main)",
+              border: "1px solid var(--border-active)",
+            }}
+            onClick={() => triggerRestReminder()}
+          >
+            Fast Forward 5hr (Demo)
+          </button>
+        )}
 
         <button
+          className={isEmergencyTriggering ? "emergency-triggering" : ""}
           style={{
             flex: 3,
             padding: "24px",
-            backgroundColor: "var(--status-red)",
-            color: "white",
+            backgroundColor: isEmergencyTriggering ? "#fff" : "var(--status-red)",
+            color: isEmergencyTriggering ? "var(--status-red)" : "white",
             border: "none",
             borderRadius: "16px",
             fontSize: "1.2rem",
@@ -966,17 +1183,52 @@ const DriverCockpit = () => {
             justifyContent: "center",
             alignItems: "center",
             gap: "12px",
-            boxShadow: "0 8px 32px var(--status-red-glow)",
+            boxShadow: isEmergencyTriggering 
+              ? "0 0 50px #fff" 
+              : "0 8px 32px var(--status-red-glow)",
+            transition: "all 0.1s ease",
+            position: "relative",
+            overflow: "hidden"
           }}
-          onClick={() => triggerEmergency(shipment.id)}
+          disabled={isEmergencyTriggering}
+          onClick={() => {
+            setIsEmergencyTriggering(true);
+            setTimeout(() => {
+              triggerEmergency(shipment.id, truckPos);
+              setIsEmergencyTriggering(false);
+            }, 1500);
+          }}
         >
-          <ShieldAlert size={28} />
-          EMERGENCY
+          <ShieldAlert size={28} className={isEmergencyTriggering ? "animate-bounce" : ""} />
+          {isEmergencyTriggering ? "REPORTING SCENE..." : "EMERGENCY"}
         </button>
       </div>
 
+      {/* Full Screen Emergency Flash Overlay */}
+      {isEmergencyTriggering && (
+        <div style={{
+          position: 'fixed',
+          top: 0,
+          left: 0,
+          width: '100vw',
+          height: '100vh',
+          backgroundColor: 'rgba(239, 68, 68, 0.4)',
+          zIndex: 9999,
+          pointerEvents: 'none',
+          animation: 'emergency-flash 0.5s infinite alternate'
+        }} />
+      )}
+
       <style>{`
         @keyframes spin { 100% { transform: rotate(360deg); } }
+        @keyframes emergency-flash {
+          from { opacity: 0; }
+          to { opacity: 1; }
+        }
+        .emergency-triggering {
+          transform: scale(0.95);
+          filter: brightness(1.5);
+        }
       `}</style>
     </div>
   );

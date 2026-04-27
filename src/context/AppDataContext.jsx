@@ -58,6 +58,16 @@ const initialShipments = [
 export const AppDataProvider = ({ children }) => {
   const [shipments, setShipments] = useState(initialShipments);
   const [language, setLanguage] = useState('EN');
+  const [selectedShipmentId, setSelectedShipmentId] = useState(null);
+
+  // Auto-detect Emergency and focus on it to alert the admin immediately
+  useEffect(() => {
+    const emergencyShipment = shipments.find(s => s.status === 'EMERGENCY');
+    if (emergencyShipment && selectedShipmentId !== emergencyShipment.id) {
+      setSelectedShipmentId(emergencyShipment.id);
+      // The map will automatically center on this shipment due to the center prop
+    }
+  }, [shipments, selectedShipmentId]);
 
   const t = (key, params = {}) => {
     let str = translations[language]?.[key] || translations['EN'][key] || key;
@@ -133,9 +143,14 @@ export const AppDataProvider = ({ children }) => {
   }, []);
 
   // Expose a function to simulate an emergency trigger from driver
-  const triggerEmergency = (id) => {
+  const triggerEmergency = (id, coords) => {
     setShipments(prev => prev.map(s => 
-      s.id === id ? { ...s, status: 'EMERGENCY', alerts: [...s.alerts, 'EMERGENCY SCENE REPORTED'] } : s
+      s.id === id ? { 
+        ...s, 
+        status: 'EMERGENCY', 
+        coords: coords || s.coords,
+        alerts: [...s.alerts, 'EMERGENCY SCENE REPORTED'] 
+      } : s
     ));
   };
 
@@ -197,6 +212,8 @@ export const AppDataProvider = ({ children }) => {
       updateShipmentRoute, 
       updateShipmentLocation, 
       updateShipmentStatus,
+      selectedShipmentId,
+      setSelectedShipmentId,
       language,
       setLanguage,
       t

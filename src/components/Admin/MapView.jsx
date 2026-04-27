@@ -67,7 +67,7 @@ const AdvancedShipmentMarker = ({ shipment, map, onClick, onMouseOver, onMouseOu
         map,
         position: shipment.coords,
         content: pin,
-        title: shipment.id,
+        zIndex: 100,
       });
 
       markerRef.current.addEventListener("gmp-click", onClick);
@@ -75,7 +75,10 @@ const AdvancedShipmentMarker = ({ shipment, map, onClick, onMouseOver, onMouseOu
       pin.addEventListener("mouseout", onMouseOut);
     } else {
       markerRef.current.position = shipment.coords;
-      markerRef.current.content.style.backgroundColor = getWeatherHex(shipment.status, shipment.weather.severityLevel);
+      markerRef.current.map = map; // CRITICAL: Ensure marker is linked to the map instance
+      if (markerRef.current.content) {
+        markerRef.current.content.style.backgroundColor = getWeatherHex(shipment.status, shipment.weather.severityLevel);
+      }
     }
   }, [shipment.coords, shipment.status, shipment.weather.severityLevel, map, onClick, onMouseOver, onMouseOut, getWeatherHex]);
 
@@ -84,6 +87,7 @@ const AdvancedShipmentMarker = ({ shipment, map, onClick, onMouseOver, onMouseOu
     return () => {
       if (markerRef.current) {
         markerRef.current.map = null;
+        markerRef.current = null;
       }
     };
   }, []);
@@ -92,9 +96,17 @@ const AdvancedShipmentMarker = ({ shipment, map, onClick, onMouseOver, onMouseOu
 };
 
 const MapView = () => {
-  const { shipments, sendOverride, updateShipmentRoute, language, setLanguage, t } = useContext(AppDataContext)
+  const { 
+    shipments, 
+    sendOverride, 
+    updateShipmentRoute, 
+    selectedShipmentId,
+    setSelectedShipmentId,
+    language, 
+    setLanguage, 
+    t 
+  } = useContext(AppDataContext)
   const [mapTheme, setMapTheme] = useState('dark')
-  const [selectedShipmentId, setSelectedShipmentId] = useState(null)
   const [showLangDropdown, setShowLangDropdown] = useState(false)
   const languages = ['EN', 'ES', 'FR', 'DE', 'IT', 'PT', 'ZH', 'JA', 'HI', 'AR']
   
@@ -133,10 +145,8 @@ const MapView = () => {
   })
 
   useEffect(() => {
-    if (!selectedShipment || !window.google) {
-      setDirections(null)
-      return
-    }
+    setDirections(null) // Clear immediately to avoid ghosting old routes when switching
+    if (!selectedShipment || !window.google) return;
     
     const directionsService = new window.google.maps.DirectionsService()
     directionsService.route(
@@ -210,22 +220,18 @@ const MapView = () => {
             {directions && selectedShipment && (
               <Polyline
                 path={directions.routes[0].overview_path}
-                onMouseOver={(e) => {
-                  if (e.latLng) {
-                    setHoverInfo({ shipment: selectedShipment, coords: e.latLng });
-                  }
-                }}
-                onMouseOut={() => setHoverInfo(null)}
                 options={{
                   strokeColor: '#3b82f6',
                   strokeWeight: 7,
-                  strokeOpacity: 0.6,
+                  strokeOpacity: 0.8,
                   zIndex: 10
                 }}
               />
             )}
 
-            {shipments.map(s => (
+            {shipments
+              .filter(s => !selectedShipmentId || s.id === selectedShipmentId)
+              .map(s => (
               <React.Fragment key={s.id}>
                 {/* Weather Radar Zone Overlay */}
                 <Circle 
@@ -395,8 +401,15 @@ const MapView = () => {
                  </div>
                  <div className="flex-col" style={{ flex: 1, padding: '16px', background: 'rgba(255,255,255,0.03)', borderRadius: '12px', border: '1px solid rgba(255,255,255,0.05)' }}>
                     <span style={{ color: 'var(--text-muted)', fontSize: '0.8rem', textTransform: 'uppercase', marginBottom: '4px' }}>{t('DIST')}</span>
-                    <strong style={{ fontSize: '1.4rem', color: '#fff' }}>
-                       {directions ? directions.routes[0].legs[0].distance.text : t('CALCULATING')}
+                    <strong style={{ fontSize: '1.2rem', color: '#fff' }}>
+                       {directions ? (
+                         <>
+                           {(directions.routes[0].legs[0].distance.value / 1609.34).toFixed(1)} mi
+                           <span style={{ display: 'block', fontSize: '0.8rem', color: 'var(--text-muted)', fontWeight: 400 }}>
+                             ({(directions.routes[0].legs[0].distance.value / 1000).toFixed(1)} km)
+                           </span>
+                         </>
+                       ) : t('CALCULATING')}
                     </strong>
                  </div>
               </div>
